@@ -3,4 +3,5 @@
     <string name="sensor_read">Sensor read</string>
     <string name="left">Left</string>
     <string name="right">Right</string>
+    <string name="walking_0_idle_0">Walking: 0 Idle: 0</string>
 </resources>

@@ -1,41 +1,95 @@
 <?xml version="1.0" encoding="utf-8"?>
-<androidx.constraintlayout.widget.ConstraintLayout xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:app="http://schemas.android.com/apk/res-auto"
-    android:id="@+id/main_layout"
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
-    android:layout_height="match_parent">
+    android:layout_height="match_parent"
+    android:orientation="vertical"
+    android:gravity="center"
+    android:padding="24dp">
+
+    <!-- Accelerometer raw values -->
+    <TextView
+        android:id="@+id/accel_values"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:text="x: —  y: —  z: —"
+        android:textSize="16sp"
+        android:layout_marginBottom="8dp"/>
 
     <TextView
         android:id="@+id/sensor_value"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:text="Sensor Value"
-        android:textSize="20sp"
-        app:layout_constraintBottom_toTopOf="@id/start"
-        app:layout_constraintEnd_toEndOf="parent"
-        app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintTop_toTopOf="parent"
-        app:layout_constraintVertical_bias="0.35" />
+        android:text="Press Collect to start"
+        android:textSize="18sp"
+        android:layout_marginBottom="16dp"/>
 
-    <Button
-        android:id="@+id/start"
+    <TextView
+        android:id="@+id/result_text"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:text="Start"
-        app:layout_constraintTop_toBottomOf="@id/sensor_value"
-        app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintEnd_toStartOf="@id/stop"
-        app:layout_constraintHorizontal_chainStyle="packed"
-        android:layout_marginTop="24dp" />
+        android:text="—"
+        android:textSize="32sp"
+        android:textStyle="bold"
+        android:layout_marginBottom="32dp"/>
 
-    <Button
-        android:id="@+id/stop"
+    <!-- STEP 1 -->
+    <LinearLayout
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:text="Stop"
-        app:layout_constraintTop_toTopOf="@id/start"
-        app:layout_constraintStart_toEndOf="@id/start"
-        app:layout_constraintEnd_toEndOf="parent"
-        android:layout_marginStart="16dp" />
+        android:orientation="horizontal">
 
-</androidx.constraintlayout.widget.ConstraintLayout>
+        <Button
+            android:id="@+id/collect_walking"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Collect Walking"
+            android:layout_marginEnd="8dp"/>
+
+        <Button
+            android:id="@+id/collect_idle"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Collect Idle"/>
+
+    </LinearLayout>
+
+    <!-- Stop collection -->
+    <Button
+        android:id="@+id/stop_collect_button"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:text="Stop Collecting"
+        android:layout_marginTop="8dp"/>
+
+    <!-- STEP 2 + 3/4 -->
+    <LinearLayout
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        android:layout_marginTop="16dp">
+
+        <Button
+            android:id="@+id/train_button"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Train KNN"
+            android:layout_marginEnd="8dp"/>
+
+        <Button
+            android:id="@+id/test_button"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Test"/>
+
+    </LinearLayout>
+
+    <!-- ADD after the collect buttons LinearLayout -->
+    <TextView
+        android:id="@+id/sample_count_text"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:text="@string/walking_0_idle_0"
+        android:textSize="16sp"
+        android:layout_marginTop="8dp"/>
+
+</LinearLayout>
