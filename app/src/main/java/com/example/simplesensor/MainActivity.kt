@@ -10,115 +10,140 @@ import android.widget.Button
 import android.widget.TextView
 import androidx.activity.ComponentActivity
 import kotlin.math.sqrt
-import java.io.File
-data class TrainingSample(val features: FloatArray, val label: String, val isTrained: Boolean = false)
 
 class MainActivity : ComponentActivity(), SensorEventListener {
 
     private lateinit var sensorManager: SensorManager
     private var accelerometer: Sensor? = null
-    private var isReading = false
 
     private lateinit var sensorValueText: TextView
     private lateinit var resultText: TextView
+    private lateinit var accelValuesText: TextView
+    private lateinit var sampleCountText: TextView
     private lateinit var collectWalkingButton: Button
     private lateinit var collectIdleButton: Button
+    private lateinit var stopCollectButton: Button
     private lateinit var trainButton: Button
     private lateinit var testButton: Button
-
-    private lateinit var accelValuesText: TextView
-    private lateinit var stopCollectButton: Button
-    private lateinit var sampleCountText: TextView
+    private lateinit var signalPlot: SignalPlotView
 
     // State machine
     enum class State { IDLE, COLLECTING, TRAINED, TESTING }
     private var state = State.IDLE
     private var collectingLabel = ""
 
-    // KNN settings
-    private val K = 3
+    // Classifier and feature extractor
+    private val knn = KnnClassifier(k = 3)
     private val windowSize = 25
-    private val magnitudeWindow = ArrayDeque<Float>()
-    private val collectedSamples = mutableListOf<TrainingSample>()
-    private val trainingData = mutableListOf<TrainingSample>()
-    private var isTrained = false
+    private val magWindow = ArrayDeque<Float>()
+    private val xWindow   = ArrayDeque<Float>()
+    private val yWindow   = ArrayDeque<Float>()
+    private val zWindow   = ArrayDeque<Float>()
+
+    // Low pass filter state
+    private var filteredX = 0f
+    private var filteredY = 0f
+    private var filteredZ = 0f
+
+    private lateinit var evaluateButton: Button
 
     @SuppressLint("SetTextI18n")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
-        sensorValueText = findViewById(R.id.sensor_value)
+        sensorValueText      = findViewById(R.id.sensor_value)
         resultText           = findViewById(R.id.result_text)
+        accelValuesText      = findViewById(R.id.accel_values)
+        sampleCountText      = findViewById(R.id.sample_count_text)
         collectWalkingButton = findViewById(R.id.collect_walking)
         collectIdleButton    = findViewById(R.id.collect_idle)
+        stopCollectButton    = findViewById(R.id.stop_collect_button)
         trainButton          = findViewById(R.id.train_button)
         testButton           = findViewById(R.id.test_button)
-        accelValuesText   = findViewById(R.id.accel_values)
-        stopCollectButton = findViewById(R.id.stop_collect_button)
-        sampleCountText = findViewById(R.id.sample_count_text)
+        signalPlot           = findViewById(R.id.signal_plot)
+        evaluateButton = findViewById(R.id.evaluate_button)
 
         sensorManager = getSystemService(SENSOR_SERVICE) as SensorManager
         accelerometer = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
 
-        if (accelerometer == null) {
-            sensorValueText.text = "accelerometer not found"
-        }
+        if (accelerometer == null) sensorValueText.text = "Accelerometer not found"
 
-        //Sample collection
+        // STEP 1: Collect
         collectWalkingButton.setOnClickListener {
             state = State.COLLECTING
             collectingLabel = "walking"
-            magnitudeWindow.clear()
+            magWindow.clear()
             sensorValueText.text = "Collecting walking samples"
         }
 
         collectIdleButton.setOnClickListener {
             state = State.COLLECTING
             collectingLabel = "idle"
-            magnitudeWindow.clear()
+            magWindow.clear()
             sensorValueText.text = "Collecting idle samples"
-        }
-
-        //Knn training
-        trainButton.setOnClickListener {
-            if (collectedSamples.isEmpty()) {
-                sensorValueText.text = "No samples collected"
-                return@setOnClickListener
-            }
-            trainingData.clear()
-            trainingData.addAll(collectedSamples.map { it.copy(isTrained = true) })
-            isTrained = true
-            state = State.TRAINED
-
-            saveTrainingData()
-
-            val walkCount = trainingData.count { it.label == "walking" }
-            val idleCount = trainingData.count { it.label == "idle" }
-            sensorValueText.text = "KNN trained with\nWalking: $walkCount\nIdle: $idleCount"
-        }
-
-        testButton.setOnClickListener {
-            if (!isTrained) {
-                sensorValueText.text = "Train Knn to test"
-                return@setOnClickListener
-            }
-            state = State.TESTING
-            magnitudeWindow.clear()
-            sensorValueText.text = "Recording test sample"
-            resultText.text = "—"
         }
 
         stopCollectButton.setOnClickListener {
             if (state == State.COLLECTING) {
                 state = State.IDLE
-                val walkCount = collectedSamples.count { it.label == "walking" }
-                val idleCount = collectedSamples.count { it.label == "idle" }
-                sensorValueText.text = "Data collection paused. Walking: $walkCount  Idle: $idleCount"
+                sensorValueText.text = "Stopped.\nWalking: ${knn.getWalkingCount()}  Idle: ${knn.getIdleCount()}"
             }
         }
 
-        loadTrainingData()
+        // STEP 2: Train
+        trainButton.setOnClickListener {
+            if (knn.isEmpty()) {
+                sensorValueText.text = "No samples collected"
+                return@setOnClickListener
+            }
+            knn.train()
+            knn.saveToFile(filesDir)
+            state = State.TRAINED
+            sensorValueText.text = "KNN trained!\nWalking: ${knn.getTrainedWalkingCount()}  Idle: ${knn.getTrainedIdleCount()}"
+        }
+
+        // STEP 3+4: Test
+        testButton.setOnClickListener {
+            if (!knn.isTrained) {
+                sensorValueText.text = "Train KNN first"
+                return@setOnClickListener
+            }
+            state = State.TESTING
+            magWindow.clear()
+            sensorValueText.text = "Recording test sample"
+            resultText.text = "—"
+        }
+
+        knn.loadFromFile(filesDir)
+        if (knn.isTrained) {
+            state = State.TRAINED
+            sensorValueText.text = "Loaded saved model!\nWalking: ${knn.getTrainedWalkingCount()}  Idle: ${knn.getTrainedIdleCount()}"
+        }
+
+        evaluateButton.setOnClickListener {
+            if (knn.isEmpty()) {
+                sensorValueText.text = "Collect samples first!"
+                return@setOnClickListener
+            }
+
+            val (accuracy, confusion) = knn.trainTestSplit(testRatio = 0.2f)
+
+            // Format confusion matrix for display
+            val result = buildString {
+                appendLine("Accuracy: ${"%.1f".format(accuracy * 100)}%")
+                appendLine()
+                appendLine("Confusion Matrix:")
+                appendLine("Actual \\ Predicted  walking  idle")
+
+                confusion.forEach { (actual, predictions) ->
+                    val walkPred = predictions["walking"] ?: 0
+                    val idlePred = predictions["idle"] ?: 0
+                    appendLine("$actual:   walking=$walkPred  idle=$idlePred")
+                }
+            }
+            sensorValueText.text = result
+        }
     }
 
     override fun onResume() {
@@ -133,117 +158,63 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         sensorManager.unregisterListener(this)
     }
 
-    override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {
-    }
+    override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
 
     @SuppressLint("SetTextI18n")
     override fun onSensorChanged(event: SensorEvent?) {
-        if (event == null || event.sensor.type != Sensor.TYPE_ACCELEROMETER)
-            return
-
-        if (state == State.IDLE || state == State.TRAINED)
-            return
+        if (event == null || event.sensor.type != Sensor.TYPE_ACCELEROMETER) return
 
         val x = event.values[0]
         val y = event.values[1]
         val z = event.values[2]
-        val magnitude = sqrt(x * x + y * y + z * z)
 
+        // Low pass filter
+        filteredX = SensorFeatureExtractor.lowPassFilter(x, filteredX)
+        filteredY = SensorFeatureExtractor.lowPassFilter(y, filteredY)
+        filteredZ = SensorFeatureExtractor.lowPassFilter(z, filteredZ)
+
+        val magnitude = sqrt(filteredX * filteredX + filteredY * filteredY + filteredZ * filteredZ)
+
+        // Always update display
         accelValuesText.text = "x: %.2f  y: %.2f  z: %.2f".format(x, y, z)
+        signalPlot.addPoint(magnitude, filteredX, filteredY, filteredZ)
 
-        if (magnitudeWindow.size >= windowSize)
-            magnitudeWindow.removeFirst()
-        magnitudeWindow.addLast(magnitude)
+        if (state == State.IDLE || state == State.TRAINED) return
+
+        // Add to windows
+        fun addToWindow(window: ArrayDeque<Float>, value: Float) {
+            if (window.size >= windowSize) window.removeFirst()
+            window.addLast(value)
+        }
+        addToWindow(magWindow, magnitude)
+        addToWindow(xWindow, filteredX)
+        addToWindow(yWindow, filteredY)
+        addToWindow(zWindow, filteredZ)
 
         if (state == State.COLLECTING) {
-            val walkCount = collectedSamples.count { it.label == "walking" }
-            val idleCount = collectedSamples.count { it.label == "idle" }
-            sampleCountText.text = "Walking: $walkCount  Idle: $idleCount"
-            sensorValueText.text = "Collecting $collectingLabel.\nWindow: ${magnitudeWindow.size}/$windowSize"
+            sampleCountText.text = "Walking: ${knn.getWalkingCount()}  Idle: ${knn.getIdleCount()}"
+            sensorValueText.text = "Collecting $collectingLabel\nWindow: ${magWindow.size}/$windowSize"
         }
 
-        if (magnitudeWindow.size < windowSize) {
-            sensorValueText.text = "Filling window ${magnitudeWindow.size}/$windowSize"
-            return
-        }
+        if (magWindow.size < windowSize) return
 
-        val features = extractFeatures(magnitudeWindow)
+        val features = SensorFeatureExtractor.extractFeatures(magWindow, xWindow, yWindow, zWindow)
 
         when (state) {
             State.COLLECTING -> {
-                collectedSamples.add(TrainingSample(features, collectingLabel, isTrained = false))
-                sensorValueText.text = "Collected $collectingLabel sample " + "#${collectedSamples.count { it.label == collectingLabel }}"
-                updateSampleCount()
-                magnitudeWindow.clear()
+                knn.addSample(features, collectingLabel)
+                sampleCountText.text = "Walking: ${knn.getWalkingCount()}  Idle: ${knn.getIdleCount()}"
+                magWindow.clear()
             }
             State.TESTING -> {
-                val prediction = knnClassify(features)
+                val prediction = knn.classify(features)
                 resultText.text = if (prediction == "walking") "WALKING" else "IDLE"
-                sensorValueText.text = "mean=%.2f  range=%.2f  var=%.2f".format(features[0], features[1], features[2])
+                sensorValueText.text = "mean=%.2f range=%.2f var=%.2f".format(
+                    features[0], features[1], features[2]
+                )
                 state = State.TRAINED
             }
-
             else -> {}
         }
-    }
-
-    private fun extractFeatures(window: ArrayDeque<Float>): FloatArray {
-        val mean = window.average().toFloat()
-        val variance = window.map { (it - mean) * (it - mean)}.average().toFloat()
-        val range = window.max() - window.min()
-        return floatArrayOf(mean, range, variance)
-    }
-
-    private fun knnClassify(query: FloatArray): String {
-        val distances = trainingData
-            .filter { it.isTrained }
-            .map { Pair(euclideanDistance(query, it.features), it.label) }
-        val kNearest = distances.sortedBy { it.first }.take(K)
-        val votes = kNearest.groupingBy { it.second }.eachCount()
-        return votes.maxByOrNull { it.value }?.key ?: "idle"
-    }
-
-    private fun euclideanDistance(a: FloatArray, b: FloatArray): Float {
-        return sqrt(a.indices.sumOf { i ->
-            ((a[i] - b[i]) * (a[i] - b[i])).toDouble()
-        }.toFloat())
-    }
-
-    private fun saveTrainingData() {
-        val file = File(filesDir, "training_data.csv")
-        file.bufferedWriter().use { writer ->
-            collectedSamples.forEach { sample ->
-                writer.write("${sample.features[0]},${sample.features[1]},${sample.features[2]},${sample.label}\n")
-            }
-        }
-        sensorValueText.text = "Saved ${collectedSamples.size} samples"
-    }
-
-    private fun loadTrainingData() {
-        val file = File(filesDir, "training_data.csv")
-        if (!file.exists()) return
-        file.forEachLine { line ->
-            val parts = line.split(",")
-            if (parts.size == 4) {
-                val features = floatArrayOf(
-                    parts[0].toFloat(),
-                    parts[1].toFloat(),
-                    parts[2].toFloat()
-                )
-                trainingData.add(TrainingSample(features, parts[3], true))
-            }
-        }
-        if (trainingData.isNotEmpty()) {
-            isTrained = true
-            val walkCount = trainingData.count { it.label == "walking" }
-            val idleCount = trainingData.count { it.label == "idle" }
-            sensorValueText.text = "Loaded saved data,\nWalking: $walkCount  Idle: $idleCount"
-        }
-    }
-
-    private fun updateSampleCount() {
-        val walkCount = collectedSamples.count { it.label == "walking" }
-        val idleCount = collectedSamples.count { it.label == "idle" }
-        sampleCountText.text = "Walking: $walkCount  Idle: $idleCount"
     }
 }
