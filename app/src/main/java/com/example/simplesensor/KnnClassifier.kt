@@ -10,12 +10,10 @@ class KnnClassifier(private val k: Int = 3) {
     var isTrained = false
         private set
 
-    // STEP 1: add collected sample
     fun addSample(features: FloatArray, label: String) {
         collectedSamples.add(TrainingSample(features, label, isTrained = false))
     }
 
-    // STEP 2: train
     fun train() {
         if (collectedSamples.isEmpty()) return
         trainingData.clear()
@@ -23,7 +21,6 @@ class KnnClassifier(private val k: Int = 3) {
         isTrained = true
     }
 
-    // STEP 3+4: classify
     fun classify(query: FloatArray): String {
         val distances = trainingData
             .filter { it.isTrained }
@@ -39,7 +36,6 @@ class KnnClassifier(private val k: Int = 3) {
     fun getTrainedIdleCount()    = trainingData.count { it.label == "idle" }
     fun isEmpty() = collectedSamples.isEmpty()
 
-    // Save/load
     fun saveToFile(filesDir: File) {
         val file = File(filesDir, "training_data.csv")
         file.bufferedWriter().use { writer ->
@@ -54,7 +50,7 @@ class KnnClassifier(private val k: Int = 3) {
         if (!file.exists()) return
         file.forEachLine { line ->
             val parts = line.split(",")
-            if (parts.size == 8) {  // 7 features + label
+            if (parts.size == 8) {
                 val features = FloatArray(7) { parts[it].toFloat() }
                 val label = parts[7]
                 val sample = TrainingSample(features, label, true)
@@ -72,22 +68,17 @@ class KnnClassifier(private val k: Int = 3) {
     }
 
     fun trainTestSplit(testRatio: Float = 0.2f): Pair<Float, Map<String, Map<String, Int>>> {
-        // STEP 1: Shuffle and split
         val shuffled = collectedSamples.shuffled()
         val testSize = (shuffled.size * testRatio).toInt()
         val testSet  = shuffled.take(testSize)
         val trainSet = shuffled.drop(testSize)
 
-        // STEP 2: Train on train set
         val tempTraining = trainSet.map { it.copy(isTrained = true) }
 
-        // STEP 3: Test on test set
         var correct = 0
-        // confusion matrix: actual -> predicted -> count
         val confusion = mutableMapOf<String, MutableMap<String, Int>>()
 
         testSet.forEach { sample ->
-            // classify using tempTraining
             val distances = tempTraining
                 .map { Pair(euclideanDistance(sample.features, it.features), it.label) }
             val kNearest = distances.sortedBy { it.first }.take(k)
@@ -97,12 +88,10 @@ class KnnClassifier(private val k: Int = 3) {
 
             if (predicted == actual) correct++
 
-            // update confusion matrix
             confusion.getOrPut(actual) { mutableMapOf() }
                 .merge(predicted, 1, Int::plus)
         }
 
-        // STEP 4: Compute accuracy
         val accuracy = if (testSet.isEmpty()) 0f
         else correct.toFloat() / testSet.size
 
