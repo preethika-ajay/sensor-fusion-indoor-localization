@@ -21,6 +21,9 @@ import android.widget.ScrollView
 import android.widget.Spinner
 import android.widget.TextView
 import androidx.activity.ComponentActivity
+import com.example.simplesensor.activity.classifier.KnnClassifier
+import com.example.simplesensor.activity.features.SensorFeatureExtractor
+import com.example.simplesensor.activity.ui.SignalPlotView
 import com.example.simplesensor.wifi.data.WifiDatasetCounter
 import com.example.simplesensor.wifi.data.WifiSampleLogger
 import com.example.simplesensor.wifi.display.WifiDisplayFormatter
@@ -38,6 +41,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
 
     private lateinit var sensorManager: SensorManager
     private var accelerometer: Sensor? = null
+    private var gyroscope: Sensor? = null
 
     private lateinit var activityTabButton: Button
     private lateinit var wifiTabButton: Button
@@ -47,6 +51,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     private lateinit var sensorValueText: TextView
     private lateinit var resultText: TextView
     private lateinit var accelValuesText: TextView
+    private lateinit var gyroValuesText: TextView
     private lateinit var sampleCountText: TextView
     private lateinit var collectWalkingButton: Button
     private lateinit var collectIdleButton: Button
@@ -54,6 +59,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     private lateinit var trainButton: Button
     private lateinit var testButton: Button
     private lateinit var evaluateButton: Button
+    private lateinit var clearActivityButton: Button
     private lateinit var signalPlot: SignalPlotView
 
     private lateinit var wifiApText: TextView
@@ -78,11 +84,16 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     private val xWindow = ArrayDeque<Float>()
     private val yWindow = ArrayDeque<Float>()
     private val zWindow = ArrayDeque<Float>()
+    private val gyroMagWindow = ArrayDeque<Float>()
     private var activityState = ActivityState.IDLE
     private var collectingLabel = ""
     private var filteredX = 0f
     private var filteredY = 0f
     private var filteredZ = 0f
+    private var gyroX = 0f
+    private var gyroY = 0f
+    private var gyroZ = 0f
+    private var gyroMagnitude = 0f
 
     private lateinit var wifiRssScanner: WifiRssScanner
     private lateinit var wifiSampleLogger: WifiSampleLogger
@@ -128,14 +139,21 @@ class MainActivity : ComponentActivity(), SensorEventListener {
 
         sensorManager = getSystemService(SENSOR_SERVICE) as SensorManager
         accelerometer = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+        gyroscope = sensorManager.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
         if (accelerometer == null) {
             sensorValueText.text = "Accelerometer not found"
+        }
+        if (gyroscope == null) {
+            gyroValuesText.text = "gyro: not available"
         }
     }
 
     override fun onResume() {
         super.onResume()
         accelerometer?.let {
+            sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME)
+        }
+        gyroscope?.let {
             sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME)
         }
     }
@@ -150,7 +168,15 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
 
     override fun onSensorChanged(event: SensorEvent?) {
-        if (event == null || event.sensor.type != Sensor.TYPE_ACCELEROMETER) {
+        if (event == null) {
+            return
+        }
+
+        if (event.sensor.type == Sensor.TYPE_GYROSCOPE) {
+            updateGyroscopeReading(event)
+            return
+        }
+        if (event.sensor.type != Sensor.TYPE_ACCELEROMETER) {
             return
         }
 
@@ -175,6 +201,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         addToWindow(xWindow, filteredX)
         addToWindow(yWindow, filteredY)
         addToWindow(zWindow, filteredZ)
+        addToWindow(gyroMagWindow, gyroMagnitude)
 
         if (activityState == ActivityState.COLLECTING) {
             sampleCountText.text = "Walking: ${activityKnn.getWalkingCount()}  Idle: ${activityKnn.getIdleCount()}"
@@ -185,22 +212,32 @@ class MainActivity : ComponentActivity(), SensorEventListener {
             return
         }
 
-        val features = SensorFeatureExtractor.extractFeatures(magWindow, xWindow, yWindow, zWindow)
+        val features = SensorFeatureExtractor.extractFeatures(magWindow, xWindow, yWindow, zWindow, gyroMagWindow)
         when (activityState) {
             ActivityState.COLLECTING -> {
-                activityKnn.addSample(features, collectingLabel)
+                val sampleLabel = collectionLabelFor(features)
+                if (sampleLabel == null) {
+                    clearActivityWindows()
+                    return
+                }
+
+                activityKnn.addSample(features, sampleLabel)
                 sampleCountText.text = "Walking: ${activityKnn.getWalkingCount()}  Idle: ${activityKnn.getIdleCount()}"
                 clearActivityWindows()
             }
             ActivityState.TESTING -> {
-                val prediction = activityKnn.classify(features)
+                val prediction = if (SensorFeatureExtractor.isRotationWithoutTranslationLikely(features)) {
+                    "idle"
+                } else {
+                    activityKnn.classify(features)
+                }
                 resultText.text = if (prediction == "walking") "WALKING" else "IDLE"
-                sensorValueText.text = "mean=%.2f range=%.2f var=%.2f".format(
+                sensorValueText.text = "Live prediction\nmean=%.2f range=%.2f var=%.2f".format(
                     features[0],
                     features[1],
                     features[2]
                 )
-                activityState = ActivityState.TRAINED
+                clearActivityWindows()
             }
             ActivityState.IDLE,
             ActivityState.TRAINED -> Unit
@@ -216,6 +253,8 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         sensorValueText = findViewById(R.id.sensor_value)
         resultText = findViewById(R.id.result_text)
         accelValuesText = findViewById(R.id.accel_values)
+        gyroValuesText = findViewById(R.id.gyro_values)
+        
         sampleCountText = findViewById(R.id.sample_count_text)
         collectWalkingButton = findViewById(R.id.collect_walking)
         collectIdleButton = findViewById(R.id.collect_idle)
@@ -223,6 +262,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         trainButton = findViewById(R.id.train_button)
         testButton = findViewById(R.id.test_button)
         evaluateButton = findViewById(R.id.evaluate_button)
+        clearActivityButton = findViewById(R.id.clear_activity_samples)
         signalPlot = findViewById(R.id.signal_plot)
 
         wifiApText = findViewById(R.id.wifi_ap)
@@ -249,6 +289,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         collectWalkingButton.setOnClickListener {
             activityState = ActivityState.COLLECTING
             collectingLabel = "walking"
+            resetActivityPredictionButton()
             clearActivityWindows()
             sensorValueText.text = "Collecting walking samples"
         }
@@ -256,6 +297,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         collectIdleButton.setOnClickListener {
             activityState = ActivityState.COLLECTING
             collectingLabel = "idle"
+            resetActivityPredictionButton()
             clearActivityWindows()
             sensorValueText.text = "Collecting idle samples"
         }
@@ -276,20 +318,22 @@ class MainActivity : ComponentActivity(), SensorEventListener {
             activityKnn.train()
             activityKnn.saveToFile(filesDir)
             activityState = ActivityState.TRAINED
+            resetActivityPredictionButton()
             sensorValueText.text =
                 "KNN trained!\nWalking: ${activityKnn.getTrainedWalkingCount()}  " +
                     "Idle: ${activityKnn.getTrainedIdleCount()}"
         }
 
         testButton.setOnClickListener {
+            if (activityState == ActivityState.TESTING) {
+                stopActivityPrediction()
+                return@setOnClickListener
+            }
             if (!activityKnn.isTrained) {
                 sensorValueText.text = "Train KNN first"
                 return@setOnClickListener
             }
-            activityState = ActivityState.TESTING
-            clearActivityWindows()
-            sensorValueText.text = "Recording test sample"
-            resultText.text = "--"
+            startActivityPrediction()
         }
 
         evaluateButton.setOnClickListener {
@@ -310,6 +354,17 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                     appendLine("$actual:   walking=$walkPred  idle=$idlePred")
                 }
             }
+        }
+
+        clearActivityButton.setOnClickListener {
+            activityKnn.clear(filesDir)
+            activityState = ActivityState.IDLE
+            collectingLabel = ""
+            clearActivityWindows()
+            resetActivityPredictionButton()
+            resultText.text = getString(R.string.activity_result_initial)
+            sampleCountText.text = getString(R.string.walking_0_idle_0)
+            sensorValueText.text = "Activity samples cleared"
         }
 
         activityKnn.loadFromFile(filesDir)
@@ -358,6 +413,51 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         xWindow.clear()
         yWindow.clear()
         zWindow.clear()
+        gyroMagWindow.clear()
+    }
+
+    private fun collectionLabelFor(features: FloatArray): String? {
+        val rotationWithoutTranslation = SensorFeatureExtractor.isRotationWithoutTranslationLikely(features)
+        return when {
+            collectingLabel == "walking" && rotationWithoutTranslation -> {
+                sensorValueText.text = "Rotation without clear acceleration movement skipped"
+                null
+            }
+            collectingLabel == "idle" -> "idle"
+            else -> collectingLabel
+        }
+    }
+
+    private fun startActivityPrediction() {
+        activityState = ActivityState.TESTING
+        clearActivityWindows()
+        sensorValueText.text = "Live activity prediction running"
+        resultText.text = "--"
+        testButton.text = "Stop Prediction"
+    }
+
+    private fun stopActivityPrediction() {
+        activityState = ActivityState.TRAINED
+        clearActivityWindows()
+        sensorValueText.text = "Live activity prediction stopped"
+        resetActivityPredictionButton()
+    }
+
+    private fun resetActivityPredictionButton() {
+        testButton.text = getString(R.string.start_activity_prediction)
+    }
+
+    private fun updateGyroscopeReading(event: SensorEvent) {
+        gyroX = event.values[0]
+        gyroY = event.values[1]
+        gyroZ = event.values[2]
+        gyroMagnitude = sqrt(gyroX * gyroX + gyroY * gyroY + gyroZ * gyroZ)
+        gyroValuesText.text = "gyro x: %.2f  y: %.2f  z: %.2f  |g|: %.2f".format(
+            gyroX,
+            gyroY,
+            gyroZ,
+            gyroMagnitude
+        )
     }
 
     private fun toggleWifiStream() {

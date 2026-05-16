@@ -7,13 +7,15 @@
     <string name="sensor_value_initial">Press Collect to start</string>
     <string name="activity_result_initial">--</string>
     <string name="accel_values_initial">x: --  y: --  z: --</string>
+    <string name="gyro_values_initial">gyro x: --  y: --  z: --  |g|: --</string>
     <string name="walking_0_idle_0">Walking: 0  Idle: 0</string>
     <string name="collect_walking">Collect Walking</string>
     <string name="collect_idle">Collect Idle</string>
     <string name="stop_collecting">Stop Collecting</string>
     <string name="train_knn">Train KNN</string>
-    <string name="test_activity">Test</string>
+    <string name="start_activity_prediction">Start Prediction</string>
     <string name="evaluate_activity">Evaluate (80/20)</string>
+    <string name="clear_activity_samples">Clear Activity Samples</string>
     <string name="wifi_ap_initial">Strongest AP: not scanned yet\nBSSID: --</string>
     <string name="wifi_rssi_initial">RSSI: not scanned yet\nScan size: --</string>
     <string name="wifi_status_ready">Ready for Wi-Fi scan</string>
