@@ -24,7 +24,7 @@
     <string name="wifi_file_initial">CSV file will appear here after launch</string>
     <string name="cell_scan_counter_initial">Selected cell usable saved scans: 0 fresh\nSelected cell usable RSS samples: 0\nSelected cell old cached rows ignored: 0 scans, 0 samples\nThis run saved: 0 fresh scans, 0 RSS samples\nThis run ignored cached scans: 0</string>
     <string name="build_model">Build Wi-Fi Model</string>
-    <string name="predict_location">Predict for 30s</string>
+    <string name="predict_location">Predict for 20s</string>
     <string name="clear_wifi_csv">Clear Wi-Fi CSV</string>
     <string name="prediction_initial">Build a Wi-Fi model after collecting fresh samples for at least two cells</string>
     <string name="wifi_table_title">Closest Wi-Fi sources by RSSI</string>
@@ -33,4 +33,7 @@
     <string name="wifi_summary_title">Summary after stopping collection</string>
     <string name="wifi_summary_initial">Stop collection to show filtered RSS summary</string>
     <string name="wifi_log_initial">Each scan will log AP SSID/BSSID/RSSI readings</string>
+    <string name="mode_serial">Mode: Serial</string>
+<!--    <string name="mode_serial">Mode: Serial</string>-->
+    <string name="mode_parallel">Mode: Parallel</string>
 </resources>

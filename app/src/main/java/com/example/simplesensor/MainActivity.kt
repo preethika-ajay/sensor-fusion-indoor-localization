@@ -34,6 +34,7 @@ import com.example.simplesensor.wifi.localization.WifiLocalizationModelBuilder
 import com.example.simplesensor.wifi.localization.WifiScanSample
 import com.example.simplesensor.wifi.model.RssReading
 import com.example.simplesensor.wifi.scan.WifiRssScanner
+import java.io.File
 import kotlin.math.sqrt
 
 @SuppressLint("SetTextI18n")
@@ -114,6 +115,11 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     private var collectionSessionFreshScans = 0
     private var collectionSessionIgnoredCachedScans = 0
     private var collectionSessionRssSamples = 0
+    private var useParallelBayes = false
+    private lateinit var bayesModeToggle: Button
+
+
+    private val csvFile: File get() = File(wifiSampleLogger.filePath)
     private val wifiStreamRunnable = object : Runnable {
         override fun run() {
             if (!isWifiStreaming && !isPredictionRunning) {
@@ -249,6 +255,8 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         wifiTabButton = findViewById(R.id.wifi_tab)
         activitySection = findViewById(R.id.activity_section)
         wifiSection = findViewById(R.id.wifi_section)
+        bayesModeToggle = findViewById(R.id.bayes_mode_toggle)
+
 
         sensorValueText = findViewById(R.id.sensor_value)
         resultText = findViewById(R.id.result_text)
@@ -377,11 +385,17 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     }
 
     private fun setupWifiLocalization() {
+
         wifiRssScanner = WifiRssScanner(
             context = this,
             onResults = ::showWifiReadings,
             onStatus = ::showWifiStatus
         )
+
+        bayesModeToggle.setOnClickListener {
+            useParallelBayes = !useParallelBayes
+            bayesModeToggle.text = if (useParallelBayes) "Mode: Parallel" else "Mode: Serial"
+        }
         wifiSampleLogger = WifiSampleLogger(this)
         wifiFileText.text = "CSV: ${wifiSampleLogger.filePath}"
         setupCellSelector()
@@ -575,7 +589,8 @@ class MainActivity : ComponentActivity(), SensorEventListener {
 
     private fun buildWifiModel() {
         try {
-            val buildResult = wifiLocalizationModelBuilder.build(java.io.File(wifiSampleLogger.filePath))
+
+            val buildResult = WifiLocalizationModelBuilder().build(csvFile, this)
             wifiLocalizationModel = buildResult.model
             predictionResultText.text = buildResult.summary
         } catch (exception: IllegalStateException) {
@@ -660,9 +675,9 @@ class MainActivity : ComponentActivity(), SensorEventListener {
             return
         }
 
-        val prediction = model.predict(predictionScans)
+        val prediction = model.predict(predictionScans, useParallel = useParallelBayes)
         predictionResultText.text = buildString {
-            appendLine("Prediction window: ${predictionScans.size} scans")
+            appendLine("Bayes mode: ${prediction.bayesMode}")
             appendLine("Bayes: ${prediction.bayesCell}")
             appendLine("Bayes probabilities:")
             prediction.bayesProbabilities
@@ -674,8 +689,6 @@ class MainActivity : ComponentActivity(), SensorEventListener {
             appendLine("KNN: ${prediction.knnCell}")
             appendLine("Nearest neighbors:")
             appendLine(prediction.knnNeighborSummary)
-            appendLine("Signature BSSIDs:")
-            prediction.bssidSignatureDetails.forEach { detail -> appendLine("  $detail") }
         }
     }
 
@@ -688,7 +701,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         wifiStreamHandler.removeCallbacks(predictionStopRunnable)
         wifiStreamHandler.removeCallbacks(wifiStreamRunnable)
         wifiRssScanner.stop()
-        predictButton.text = "Predict for 30s"
+        predictButton.text = "Predict for 20s"
     }
 
     private fun isFromCurrentPredictionWindow(reading: RssReading): Boolean {
@@ -735,7 +748,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
 
     private fun updateSelectedCellScanCounter() {
         val selectedCell = getSelectedCellLabel()
-        val count = WifiDatasetCounter.countByCell(java.io.File(wifiSampleLogger.filePath))[selectedCell]
+        val count = WifiDatasetCounter.countByCell(File(wifiSampleLogger.filePath))[selectedCell]
         val freshScans = count?.freshScans ?: 0
         val cachedScans = count?.cachedScans ?: 0
         val sessionLine = if (
@@ -831,7 +844,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
 
     private companion object {
         const val WIFI_STREAM_INTERVAL_MS = 5_000L
-        const val PREDICTION_WINDOW_MS = 30_000L
+        const val PREDICTION_WINDOW_MS = 20_000L
         const val MAX_WIFI_LOG_LINES = 12
         const val LOCATION_PERMISSION_REQUEST_CODE = 1001
         const val RESULT_TYPE_FRESH = "fresh"

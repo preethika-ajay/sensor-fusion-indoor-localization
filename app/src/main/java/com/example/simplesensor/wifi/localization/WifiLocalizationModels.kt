@@ -1,5 +1,7 @@
 package com.example.simplesensor.wifi.localization
 
+import android.content.Context
+import android.util.Log
 import com.example.simplesensor.wifi.data.WifiTrainingCsvReader
 import com.example.simplesensor.wifi.model.RssReading
 import java.io.File
@@ -7,6 +9,8 @@ import kotlin.math.exp
 import kotlin.math.ln
 import kotlin.math.pow
 import kotlin.math.sqrt
+import com.google.gson.Gson
+import com.google.gson.reflect.TypeToken
 
 data class WifiScanSample(
     val cell: String,
@@ -22,6 +26,7 @@ data class WifiLocalizationBuildResult(
 data class WifiLocalizationPrediction(
     val bayesCell: String,
     val bayesProbabilities: Map<String, Double>,
+    val bayesMode: String,
     val knnCell: String,
     val knnNeighborSummary: String,
     val bssidSignature: List<String>,
@@ -34,13 +39,20 @@ class WifiLocalizationModel internal constructor(
     val buildSummary: String
 ) {
 
-    fun predict(scans: List<WifiScanSample>): WifiLocalizationPrediction {
+    fun predict(scans: List<WifiScanSample>, useParallel: Boolean = false): WifiLocalizationPrediction {
         val averagedReadings = WifiScanAverager.average(scans)
-        val bayesPrediction = bayesModel.predict(averagedReadings)
+
+        val bayesPrediction = if (useParallel) {
+            bayesModel.parallelPredict(scans)
+        } else {
+            bayesModel.iterativePredict(scans)
+        }
+
         val knnPrediction = knnModel.predict(averagedReadings)
         return WifiLocalizationPrediction(
             bayesCell = bayesPrediction.cell,
             bayesProbabilities = bayesPrediction.probabilities,
+            bayesMode = if (useParallel) "parallel" else "serial",
             knnCell = knnPrediction.cell,
             knnNeighborSummary = knnPrediction.neighborSummary,
             bssidSignature = knnModel.signatureBssids,
@@ -51,7 +63,7 @@ class WifiLocalizationModel internal constructor(
 
 class WifiLocalizationModelBuilder {
 
-    fun build(csvFile: File): WifiLocalizationBuildResult {
+    fun build(csvFile: File, context: Context): WifiLocalizationBuildResult {
         val scansByCell = WifiTrainingCsvReader.readFreshCellScans(csvFile).toSortedMap()
         val cells = scansByCell.keys.toList()
         if (cells.size < MIN_CELLS) {
@@ -65,15 +77,35 @@ class WifiLocalizationModelBuilder {
         if (insufficientCells.isNotEmpty()) {
             throw IllegalStateException(
                 "Need at least $MIN_SCANS_PER_CELL fresh scans per collected cell. " +
-                    "Collect more for: ${insufficientCells.joinToString()}."
+                        "Collect more for: ${insufficientCells.joinToString()}."
             )
         }
 
         val split = TrainTestSplitter.split(scansByCell)
-        val bayesModel = BayesianWifiModel.train(split.trainScans, cells)
+
+        val jsonFile = File(context.filesDir, "pmf_tables.json")
+        val csvIsNewer = csvFile.lastModified() > jsonFile.lastModified()
+        val existingPmf = if (!csvIsNewer) BayesianWifiModel.loadPmfFromJson(context) else null
+
+        val bayesModel = if (existingPmf != null) {
+            Log.d("WiFi", "CSV unchanged, loaded PMF from JSON")
+            BayesianWifiModel(cells = cells, likelihoods = existingPmf)
+        } else {
+            Log.d("WiFi", "CSV updated, retraining from scratch")
+            val trained = BayesianWifiModel.train(split.trainScans, cells)
+            BayesianWifiModel.savePmfToJson(context, trained)
+            trained
+        }
+
         val knnModel = KnnWifiModel.train(split.trainScans)
-        val bayesAccuracy = split.testScans.accuracy { scan -> bayesModel.predict(scan.readings).cell }
+        val bayesSerialAccuracy = split.testScans.accuracy { scan ->
+            bayesModel.iterativePredict(listOf(scan)).cell
+        }
+        val bayesParallelAccuracy = split.testScans.accuracy { scan ->
+            bayesModel.parallelPredict(listOf(scan)).cell
+        }
         val knnAccuracy = split.testScans.accuracy { scan -> knnModel.predict(scan.readings).cell }
+
         val summary = buildString {
             appendLine("Wi-Fi model built from fresh scans")
             appendLine("Cells: ${cells.joinToString()}")
@@ -81,8 +113,9 @@ class WifiLocalizationModelBuilder {
             cells.forEach { cell -> appendLine("  $cell=${split.trainScans.countCell(cell)}") }
             appendLine("Test scans:")
             cells.forEach { cell -> appendLine("  $cell=${split.testScans.countCell(cell)}") }
-            appendLine("Bayes test accuracy: ${bayesAccuracy.percentString()}")
-            appendLine("KNN test accuracy: ${knnAccuracy.percentString()}")
+            appendLine("Bayes serial accuracy:   ${bayesSerialAccuracy.percentString()}")
+            appendLine("Bayes parallel accuracy: ${bayesParallelAccuracy.percentString()}")
+            appendLine("KNN accuracy:            ${knnAccuracy.percentString()}")
             appendLine("KNN filter: alpha-trimmed RSS, reliable/discriminative top ${knnModel.signatureBssids.size}")
             appendLine("KNN signature BSSIDs:")
             knnModel.signatureDetails.forEach { detail -> appendLine("  $detail") }
@@ -150,61 +183,221 @@ internal data class BayesPrediction(
 
 internal class BayesianWifiModel(
     private val cells: List<String>,
-    private val likelihoods: Map<String, Map<String, Map<Int, Int>>>,
-    private val binCountsByBssid: Map<String, Set<Int>>
+    internal val likelihoods: Map<String, Map<String, Map<Int, Double>>>
 ) {
 
+    //Step 5: applying bayes for testing
     fun predict(readings: List<RssReading>): BayesPrediction {
         val logScores = cells.associateWith { cell ->
+
+            //p(cell)
             var score = ln(1.0 / cells.size.toDouble())
+
+            //p(rss/cell)
             readings.forEach { reading ->
                 val bin = binRssi(reading.rssiDbm)
-                val countsByBin = likelihoods[cell]?.get(reading.bssid).orEmpty()
-                val totalCount = countsByBin.values.sum()
-                val binSpace = maxOf(binCountsByBssid[reading.bssid]?.size ?: 0, MIN_BIN_SPACE)
-                val binCount = countsByBin[bin] ?: 0
-                val probability = (binCount + SMOOTHING_ALPHA) / (totalCount + SMOOTHING_ALPHA * binSpace)
+                val probability = likelihoods[cell]?.get(reading.bssid)?.get(bin) ?: 1e-10
                 score += ln(probability)
             }
             score
         }
 
+        //convert log scores back to probabilities and make them sum to 1
         val maxLog = logScores.values.max()
         val expScores = logScores.mapValues { (_, logScore) -> exp(logScore - maxLog) }
-        val normalizer = expScores.values.sum()
-        val probabilities = expScores.mapValues { (_, score) -> score / normalizer }
+        val total = expScores.values.sum()
+        val probabilities = expScores.mapValues { (_, score) -> score / total }
+
         val predictedCell = probabilities.maxWith(
-            compareBy<Map.Entry<String, Double>> { entry -> entry.value }.thenByDescending { entry -> entry.key }
+            compareBy<Map.Entry<String, Double>> { entry -> entry.value }
+                .thenByDescending { entry -> entry.key }
         ).key
-        return BayesPrediction(
-            cell = predictedCell,
-            probabilities = probabilities.toSortedMap()
-        )
+
+        return BayesPrediction(cell = predictedCell, probabilities = probabilities.toSortedMap())
     }
 
-    companion object {
-        fun train(scans: List<WifiScanSample>, cells: List<String>): BayesianWifiModel {
-            val likelihoods = mutableMapOf<String, MutableMap<String, MutableMap<Int, Int>>>()
-            val binsByBssid = mutableMapOf<String, MutableSet<Int>>()
-            scans.forEach { scan ->
-                val cellMap = likelihoods.getOrPut(scan.cell) { mutableMapOf() }
+    // Step 6: iterate over scans, updating prior each time, stop when confident enough
+    fun iterativePredict(
+        scans: List<WifiScanSample>,
+        threshold: Double = 0.80,
+        steadyStateDelta: Double = 0.01,
+        maxIterations: Int = 10
+    ): BayesPrediction {
+
+        var prior = cells.associateWith { 1.0 / cells.size }
+        var result = BayesPrediction(cell = cells.first(), probabilities = prior)
+        var prevMaxProb = 0.0
+
+        scans.take(maxIterations).forEachIndexed { index, scan ->
+
+            val logScores = cells.associateWith { cell ->
+                var score = ln(prior[cell]!!)
                 scan.readings.forEach { reading ->
                     val bin = binRssi(reading.rssiDbm)
-                    binsByBssid.getOrPut(reading.bssid) { mutableSetOf() }.add(bin)
-                    val bssidMap = cellMap.getOrPut(reading.bssid) { mutableMapOf() }
-                    bssidMap[bin] = (bssidMap[bin] ?: 0) + 1
+                    val probability = likelihoods[cell]?.get(reading.bssid)?.get(bin) ?: 1e-10
+                    score += ln(probability)
+                }
+                score
+            }
+
+            // normalise
+            val maxLog = logScores.values.max()
+            val expScores = logScores.mapValues { (_, logScore) -> exp(logScore - maxLog) }
+            val total = expScores.values.sum()
+            val probabilities = expScores.mapValues { (_, score) -> score / total }
+            val predictedCell = probabilities.maxWith(
+                compareBy<Map.Entry<String, Double>> { entry -> entry.value }
+                    .thenByDescending { entry -> entry.key }
+            ).key
+
+            result = BayesPrediction(cell = predictedCell, probabilities = probabilities.toSortedMap())
+            val maxProb = probabilities.values.max()
+
+            Log.d("WiFi", "Scan ${index + 1}: prediction=$predictedCell confidence=${"%.3f".format(maxProb)}")
+
+            // stopping condition 1: confident enough
+            if (maxProb >= threshold) {
+                Log.d("WiFi", "Stopped: threshold reached at scan ${index + 1}")
+                return result
+            }
+
+            // stopping condition 2: steady state, posterior barely changed
+            if (index > 0 && Math.abs(maxProb - prevMaxProb) < steadyStateDelta) {
+                Log.d("WiFi", "Stopped: steady state at scan ${index + 1}")
+                return result
+            }
+
+            // feed posterior as next prior
+            prior = probabilities
+            prevMaxProb = maxProb
+        }
+
+        return result
+    }
+
+    fun parallelPredict(
+        scans: List<WifiScanSample>,
+        maxIterations: Int = 10
+    ): BayesPrediction {
+
+        // uniform prior, same for every scan
+        val uniformPrior = cells.associateWith { 1.0 / cells.size }
+
+        // collect posteriors from each scan independently
+        val allPosteriors = scans.take(maxIterations).map { scan ->
+            val logScores = cells.associateWith { cell ->
+                var score = ln(uniformPrior[cell]!!)
+                scan.readings.forEach { reading ->
+                    val bin = binRssi(reading.rssiDbm)
+                    val probability = likelihoods[cell]?.get(reading.bssid)?.get(bin) ?: 1e-10
+                    score += ln(probability)
+                }
+                score
+            }
+            val maxLog = logScores.values.max()
+            val expScores = logScores.mapValues { (_, logScore) -> exp(logScore - maxLog) }
+            val total = expScores.values.sum()
+            expScores.mapValues { (_, score) -> score / total }
+        }
+
+        // average all posteriors together
+        val finalProbabilities = cells.associateWith { cell ->
+            allPosteriors.map { it[cell]!! }.average()
+        }.toSortedMap()
+
+        val predictedCell = finalProbabilities.maxWith(
+            compareBy<Map.Entry<String, Double>> { entry -> entry.value }
+                .thenByDescending { entry -> entry.key }
+        ).key
+
+        return BayesPrediction(cell = predictedCell, probabilities = finalProbabilities)
+    }
+
+
+    companion object {
+
+        //building pmf
+        fun train(scans: List<WifiScanSample>, cells: List<String>): BayesianWifiModel {
+
+            //Step 2.1
+            val rawReadings = mutableMapOf<String, MutableMap<String, MutableList<Int>>>()
+            scans.forEach { scan ->
+                val cellMap = rawReadings.getOrPut(scan.cell) { mutableMapOf() }
+                scan.readings.forEach { reading ->
+                    cellMap.getOrPut(reading.bssid) { mutableListOf() }.add(reading.rssiDbm)
                 }
             }
-            return BayesianWifiModel(cells = cells, likelihoods = likelihoods, binCountsByBssid = binsByBssid)
+
+            //pmf table/bssid cell
+            val likelihoods = mutableMapOf<String, MutableMap<String, MutableMap<Int, Double>>>()
+            rawReadings.forEach { (cell, cellMap) ->
+                val pmfForCell = mutableMapOf<String, MutableMap<Int, Double>>()
+                cellMap.forEach { (bssid, rssiReadings) ->
+
+                    //Step 2.2-gather features after cleaning
+                    val cleanReadings = rssiReadings.trimmed()
+
+                    //Step 2.3(histogram)
+                    val counts = mutableMapOf<Int, Int>()
+                    cleanReadings.forEach { rssi ->
+                        val bin = binRssi(rssi)
+                        counts[bin] = (counts[bin] ?: 0) + 1
+                    }
+
+                    //Step 2.4(get pmf)
+                    val total = counts.values.sum().toDouble()
+                    pmfForCell[bssid] = counts.mapValues { (_, c) -> c / total }.toMutableMap()
+                }
+                likelihoods[cell] = pmfForCell
+            }
+
+            //Step 3: store pmf in phone
+            return BayesianWifiModel(cells = cells, likelihoods = likelihoods)
         }
 
-        private const val RSS_BIN_SIZE_DBM = 5
-        private const val MIN_BIN_SPACE = 12
-        private const val SMOOTHING_ALPHA = 1.0
+
+
+        //alpha trimming(20%)
+        private fun List<Int>.trimmed(): List<Int> {
+            if (size < MIN_READINGS_TO_TRIM) return this
+            val sorted = sorted()
+            val cutoff = (size * TRIM_FRACTION).toInt()
+            return sorted.drop(cutoff).dropLast(cutoff).ifEmpty { sorted }
+        }
+
+        private const val BIN_SIZE_DBM = 5
+        private const val TRIM_FRACTION = 0.2
+        private const val MIN_READINGS_TO_TRIM = 5
 
         fun binRssi(rssiDbm: Int): Int {
-            return Math.floorDiv(rssiDbm, RSS_BIN_SIZE_DBM) * RSS_BIN_SIZE_DBM
+            return Math.floorDiv(rssiDbm, BIN_SIZE_DBM) * BIN_SIZE_DBM
         }
+
+        fun savePmfToJson(context: Context, model: BayesianWifiModel) {
+            val gson = Gson()
+            val json = gson.toJson(model.likelihoods)
+            val file = File(context.filesDir, "pmf_tables.json")
+            file.writeText(json)
+            Log.d("WiFi", "PMF saved to ${file.absolutePath}")
+        }
+
+        fun loadPmfFromJson(context: Context): Map<String, Map<String, Map<Int, Double>>>? {
+            val file = File(context.filesDir, "pmf_tables.json")
+            if (!file.exists()) return null
+            val gson = Gson()
+
+            // Gson loads Int keys as String, so we parse as String first then convert
+            val type = object : TypeToken<Map<String, Map<String, Map<String, Double>>>>() {}.type
+            val rawMap: Map<String, Map<String, Map<String, Double>>> = gson.fromJson(file.readText(), type)
+
+            // convert String keys back to Int
+            return rawMap.mapValues { (_, cellMap) ->
+                cellMap.mapValues { (_, bssidMap) ->
+                    bssidMap.mapKeys { (key, _) -> key.toInt() }
+                }
+            }
+        }
+
     }
 }
 
@@ -221,6 +414,13 @@ internal class KnnWifiModel(
     val signatureDetails: List<String> = signatureFeatures.map { feature -> feature.format() }
 
     fun predict(readings: List<RssReading>): KnnPrediction {
+        val visibleBssids = readings.map { it.bssid }.toSet()
+        val signatureVisible = signatureBssids.count { it in visibleBssids }
+        Log.d("KNN", "Signature BSSIDs visible: $signatureVisible / ${signatureBssids.size}")
+        signatureBssids.forEach { bssid ->
+            val seen = if (bssid in visibleBssids) "SEEN" else "MISSING"
+            Log.d("KNN", "  $bssid: $seen")
+        }
         val vector = readings.toVector(signatureBssids)
         val neighbors = trainVectors
             .map { trainVector ->
@@ -249,11 +449,11 @@ internal class KnnWifiModel(
             return KnnWifiModel(signatureFeatures = signatureFeatures, trainVectors = trainVectors)
         }
 
-        private const val SIGNATURE_SIZE = 10
+        private const val SIGNATURE_SIZE = 20
         private const val K = 3
         private const val MISSING_RSSI_DBM = -100
-        private const val MIN_OBSERVED_SCANS = 3
-        private const val MIN_SINGLE_CELL_SCANS = 4
+        private const val MIN_OBSERVED_SCANS = 2
+        private const val MIN_SINGLE_CELL_SCANS = 3
 
         private fun List<RssReading>.toVector(signatureBssids: List<String>): List<Double> {
             val readingsByBssid = groupBy { reading -> reading.bssid }
@@ -379,6 +579,7 @@ internal fun List<Int>.stableRssi(): Int {
     val trimmedValues = sortedValues.drop(trimCount).dropLast(trimCount).ifEmpty { sortedValues }
     return trimmedValues.average().toInt()
 }
+
 
 private const val ALPHA_TRIM_FRACTION = 0.2
 private const val MIN_ALPHA_TRIM_SAMPLE_COUNT = 5
