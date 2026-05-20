@@ -4,7 +4,7 @@ import com.example.simplesensor.activity.model.TrainingSample
 import java.io.File
 import kotlin.math.sqrt
 
-class  KnnClassifier(private val k: Int = 3) {
+class KnnClassifier(private val k: Int = 3) {
 
     private val trainingData = mutableListOf<TrainingSample>()
     private val collectedSamples = mutableListOf<TrainingSample>()
