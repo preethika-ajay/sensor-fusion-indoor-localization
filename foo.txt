@@ -1,0 +1,1131 @@
+diff --git a/.idea/deploymentTargetSelector.xml b/.idea/deploymentTargetSelector.xml
+index bf7dac5..e8967a6 100644
+--- a/.idea/deploymentTargetSelector.xml
++++ b/.idea/deploymentTargetSelector.xml
+@@ -13,6 +13,10 @@
+         </DropdownSelection>
+         <DialogSelection />
+       </SelectionState>
++      <SelectionState runConfigName="local">
++        <option name="selectionMode" value="DROPDOWN" />
++        <DialogSelection />
++      </SelectionState>
+     </selectionStates>
+   </component>
+ </project>
+\ No newline at end of file
+diff --git a/.idea/deviceManager.xml b/.idea/deviceManager.xml
+new file mode 100644
+index 0000000..91f9558
+--- /dev/null
++++ b/.idea/deviceManager.xml
+@@ -0,0 +1,13 @@
++<?xml version="1.0" encoding="UTF-8"?>
++<project version="4">
++  <component name="DeviceTable">
++    <option name="columnSorters">
++      <list>
++        <ColumnSorterState>
++          <option name="column" value="Name" />
++          <option name="order" value="ASCENDING" />
++        </ColumnSorterState>
++      </list>
++    </option>
++  </component>
++</project>
+\ No newline at end of file
+diff --git a/app/build.gradle.kts b/app/build.gradle.kts
+index 5a487ef..fbbb878 100644
+--- a/app/build.gradle.kts
++++ b/app/build.gradle.kts
+@@ -59,4 +59,5 @@ dependencies {
+     androidTestImplementation(libs.androidx.compose.ui.test.junit4)
+     debugImplementation(libs.androidx.compose.ui.tooling)
+     debugImplementation(libs.androidx.compose.ui.test.manifest)
++    implementation(libs.gson)
+ }
+diff --git a/app/src/main/java/com/example/simplesensor/MainActivity.kt b/app/src/main/java/com/example/simplesensor/MainActivity.kt
+index 143dace..8b7eab5 100644
+--- a/app/src/main/java/com/example/simplesensor/MainActivity.kt
++++ b/app/src/main/java/com/example/simplesensor/MainActivity.kt
+@@ -34,6 +34,7 @@ import com.example.simplesensor.wifi.localization.WifiLocalizationModelBuilder
+ import com.example.simplesensor.wifi.localization.WifiScanSample
+ import com.example.simplesensor.wifi.model.RssReading
+ import com.example.simplesensor.wifi.scan.WifiRssScanner
++import java.io.File
+ import kotlin.math.sqrt
+ 
+ @SuppressLint("SetTextI18n")
+@@ -114,6 +115,11 @@ class MainActivity : ComponentActivity(), SensorEventListener {
+     private var collectionSessionFreshScans = 0
+     private var collectionSessionIgnoredCachedScans = 0
+     private var collectionSessionRssSamples = 0
++    private var useParallelBayes = false
++    private lateinit var bayesModeToggle: Button
++
++
++    private val csvFile: File get() = File(wifiSampleLogger.filePath)
+     private val wifiStreamRunnable = object : Runnable {
+         override fun run() {
+             if (!isWifiStreaming && !isPredictionRunning) {
+@@ -249,6 +255,8 @@ class MainActivity : ComponentActivity(), SensorEventListener {
+         wifiTabButton = findViewById(R.id.wifi_tab)
+         activitySection = findViewById(R.id.activity_section)
+         wifiSection = findViewById(R.id.wifi_section)
++        bayesModeToggle = findViewById(R.id.bayes_mode_toggle)
++
+ 
+         sensorValueText = findViewById(R.id.sensor_value)
+         resultText = findViewById(R.id.result_text)
+@@ -377,11 +385,17 @@ class MainActivity : ComponentActivity(), SensorEventListener {
+     }
+ 
+     private fun setupWifiLocalization() {
++
+         wifiRssScanner = WifiRssScanner(
+             context = this,
+             onResults = ::showWifiReadings,
+             onStatus = ::showWifiStatus
+         )
++
++        bayesModeToggle.setOnClickListener {
++            useParallelBayes = !useParallelBayes
++            bayesModeToggle.text = if (useParallelBayes) "Mode: Parallel" else "Mode: Serial"
++        }
+         wifiSampleLogger = WifiSampleLogger(this)
+         wifiFileText.text = "CSV: ${wifiSampleLogger.filePath}"
+         setupCellSelector()
+@@ -575,7 +589,8 @@ class MainActivity : ComponentActivity(), SensorEventListener {
+ 
+     private fun buildWifiModel() {
+         try {
+-            val buildResult = wifiLocalizationModelBuilder.build(java.io.File(wifiSampleLogger.filePath))
++
++            val buildResult = WifiLocalizationModelBuilder().build(csvFile, this)
+             wifiLocalizationModel = buildResult.model
+             predictionResultText.text = buildResult.summary
+         } catch (exception: IllegalStateException) {
+@@ -660,9 +675,9 @@ class MainActivity : ComponentActivity(), SensorEventListener {
+             return
+         }
+ 
+-        val prediction = model.predict(predictionScans)
++        val prediction = model.predict(predictionScans, useParallel = useParallelBayes)
+         predictionResultText.text = buildString {
+-            appendLine("Prediction window: ${predictionScans.size} scans")
++            appendLine("Bayes mode: ${prediction.bayesMode}")
+             appendLine("Bayes: ${prediction.bayesCell}")
+             appendLine("Bayes probabilities:")
+             prediction.bayesProbabilities
+@@ -674,8 +689,6 @@ class MainActivity : ComponentActivity(), SensorEventListener {
+             appendLine("KNN: ${prediction.knnCell}")
+             appendLine("Nearest neighbors:")
+             appendLine(prediction.knnNeighborSummary)
+-            appendLine("Signature BSSIDs:")
+-            prediction.bssidSignatureDetails.forEach { detail -> appendLine("  $detail") }
+         }
+     }
+ 
+@@ -688,7 +701,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
+         wifiStreamHandler.removeCallbacks(predictionStopRunnable)
+         wifiStreamHandler.removeCallbacks(wifiStreamRunnable)
+         wifiRssScanner.stop()
+-        predictButton.text = "Predict for 30s"
++        predictButton.text = "Predict for 20s"
+     }
+ 
+     private fun isFromCurrentPredictionWindow(reading: RssReading): Boolean {
+@@ -735,7 +748,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
+ 
+     private fun updateSelectedCellScanCounter() {
+         val selectedCell = getSelectedCellLabel()
+-        val count = WifiDatasetCounter.countByCell(java.io.File(wifiSampleLogger.filePath))[selectedCell]
++        val count = WifiDatasetCounter.countByCell(File(wifiSampleLogger.filePath))[selectedCell]
+         val freshScans = count?.freshScans ?: 0
+         val cachedScans = count?.cachedScans ?: 0
+         val sessionLine = if (
+@@ -831,7 +844,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
+ 
+     private companion object {
+         const val WIFI_STREAM_INTERVAL_MS = 5_000L
+-        const val PREDICTION_WINDOW_MS = 30_000L
++        const val PREDICTION_WINDOW_MS = 20_000L
+         const val MAX_WIFI_LOG_LINES = 12
+         const val LOCATION_PERMISSION_REQUEST_CODE = 1001
+         const val RESULT_TYPE_FRESH = "fresh"
+diff --git a/app/src/main/java/com/example/simplesensor/activity/KnnClassifier.kt b/app/src/main/java/com/example/simplesensor/activity/KnnClassifier.kt
+new file mode 100644
+index 0000000..bd98e7e
+--- /dev/null
++++ b/app/src/main/java/com/example/simplesensor/activity/KnnClassifier.kt
+@@ -0,0 +1,100 @@
++package com.example.simplesensor.activity
++
++import java.io.File
++import kotlin.math.sqrt
++
++class KnnClassifier(private val k: Int = 3) {
++
++    private val trainingData = mutableListOf<TrainingSample>()
++    private val collectedSamples = mutableListOf<TrainingSample>()
++    var isTrained = false
++        private set
++
++    fun addSample(features: FloatArray, label: String) {
++        collectedSamples.add(TrainingSample(features, label, isTrained = false))
++    }
++
++    fun train() {
++        if (collectedSamples.isEmpty()) return
++        trainingData.clear()
++        trainingData.addAll(collectedSamples.map { it.copy(isTrained = true) })
++        isTrained = true
++    }
++
++    fun classify(query: FloatArray): String {
++        val distances = trainingData
++            .filter { it.isTrained }
++            .map { Pair(euclideanDistance(query, it.features), it.label) }
++        val kNearest = distances.sortedBy { it.first }.take(k)
++        val votes = kNearest.groupingBy { it.second }.eachCount()
++        return votes.maxByOrNull { it.value }?.key ?: "idle"
++    }
++
++    fun getWalkingCount() = collectedSamples.count { it.label == "walking" }
++    fun getIdleCount()    = collectedSamples.count { it.label == "idle" }
++    fun getTrainedWalkingCount() = trainingData.count { it.label == "walking" }
++    fun getTrainedIdleCount()    = trainingData.count { it.label == "idle" }
++    fun isEmpty() = collectedSamples.isEmpty()
++
++    fun saveToFile(filesDir: File) {
++        val file = File(filesDir, "training_data.csv")
++        file.bufferedWriter().use { writer ->
++            collectedSamples.forEach { sample ->
++                writer.write("${sample.features.joinToString(",")},${sample.label}\n")
++            }
++        }
++    }
++
++    fun loadFromFile(filesDir: File) {
++        val file = File(filesDir, "training_data.csv")
++        if (!file.exists()) return
++        file.forEachLine { line ->
++            val parts = line.split(",")
++            if (parts.size == 8) {
++                val features = FloatArray(7) { parts[it].toFloat() }
++                val label = parts[7]
++                val sample = TrainingSample(features, label, true)
++                trainingData.add(sample)
++                collectedSamples.add(sample)
++            }
++        }
++        if (trainingData.isNotEmpty()) isTrained = true
++    }
++
++    private fun euclideanDistance(a: FloatArray, b: FloatArray): Float {
++        return sqrt(a.indices.sumOf { i ->
++            ((a[i] - b[i]) * (a[i] - b[i])).toDouble()
++        }.toFloat())
++    }
++
++    fun trainTestSplit(testRatio: Float = 0.2f): Pair<Float, Map<String, Map<String, Int>>> {
++        val shuffled = collectedSamples.shuffled()
++        val testSize = (shuffled.size * testRatio).toInt()
++        val testSet  = shuffled.take(testSize)
++        val trainSet = shuffled.drop(testSize)
++
++        val tempTraining = trainSet.map { it.copy(isTrained = true) }
++
++        var correct = 0
++        val confusion = mutableMapOf<String, MutableMap<String, Int>>()
++
++        testSet.forEach { sample ->
++            val distances = tempTraining
++                .map { Pair(euclideanDistance(sample.features, it.features), it.label) }
++            val kNearest = distances.sortedBy { it.first }.take(k)
++            val votes = kNearest.groupingBy { it.second }.eachCount()
++            val predicted = votes.maxByOrNull { it.value }?.key ?: "idle"
++            val actual = sample.label
++
++            if (predicted == actual) correct++
++
++            confusion.getOrPut(actual) { mutableMapOf() }
++                .merge(predicted, 1, Int::plus)
++        }
++
++        val accuracy = if (testSet.isEmpty()) 0f
++        else correct.toFloat() / testSet.size
++
++        return Pair(accuracy, confusion)
++    }
++}
+\ No newline at end of file
+diff --git a/app/src/main/java/com/example/simplesensor/activity/MainActivity.kt b/app/src/main/java/com/example/simplesensor/activity/MainActivity.kt
+new file mode 100644
+index 0000000..40ed4e0
+--- /dev/null
++++ b/app/src/main/java/com/example/simplesensor/activity/MainActivity.kt
+@@ -0,0 +1,220 @@
++//package com.example.simplesensor.activity
++//
++//import android.annotation.SuppressLint
++//import android.hardware.Sensor
++//import android.hardware.SensorEvent
++//import android.hardware.SensorEventListener
++//import android.hardware.SensorManager
++//import android.os.Bundle
++//import android.widget.Button
++//import android.widget.TextView
++//import androidx.activity.ComponentActivity
++//import kotlin.math.sqrt
++//
++//class MainActivity : ComponentActivity(), SensorEventListener {
++//
++//    private lateinit var sensorManager: SensorManager
++//    private var accelerometer: Sensor? = null
++//
++//    private lateinit var sensorValueText: TextView
++//    private lateinit var resultText: TextView
++//    private lateinit var accelValuesText: TextView
++//    private lateinit var sampleCountText: TextView
++//    private lateinit var collectWalkingButton: Button
++//    private lateinit var collectIdleButton: Button
++//    private lateinit var stopCollectButton: Button
++//    private lateinit var trainButton: Button
++//    private lateinit var testButton: Button
++//    private lateinit var signalPlot: SignalPlotView
++//
++//    // State machine
++//    enum class State { IDLE, COLLECTING, TRAINED, TESTING }
++//    private var state = State.IDLE
++//    private var collectingLabel = ""
++//
++//    // Classifier and feature extractor
++//    private val knn = KnnClassifier(k = 3)
++//    private val windowSize = 25
++//    private val magWindow = ArrayDeque<Float>()
++//    private val xWindow   = ArrayDeque<Float>()
++//    private val yWindow   = ArrayDeque<Float>()
++//    private val zWindow   = ArrayDeque<Float>()
++//
++//    // Low pass filter state
++//    private var filteredX = 0f
++//    private var filteredY = 0f
++//    private var filteredZ = 0f
++//
++//    private lateinit var evaluateButton: Button
++//
++//    @SuppressLint("SetTextI18n")
++//    override fun onCreate(savedInstanceState: Bundle?) {
++//        super.onCreate(savedInstanceState)
++//        setContentView(R.layout.activity_main)
++//
++//        sensorValueText      = findViewById(R.id.sensor_value)
++//        resultText           = findViewById(R.id.result_text)
++//        accelValuesText      = findViewById(R.id.accel_values)
++//        sampleCountText      = findViewById(R.id.sample_count_text)
++//        collectWalkingButton = findViewById(R.id.collect_walking)
++//        collectIdleButton    = findViewById(R.id.collect_idle)
++//        stopCollectButton    = findViewById(R.id.stop_collect_button)
++//        trainButton          = findViewById(R.id.train_button)
++//        testButton           = findViewById(R.id.test_button)
++//        signalPlot           = findViewById(R.id.signal_plot)
++//        evaluateButton = findViewById(R.id.evaluate_button)
++//
++//        sensorManager = getSystemService(SENSOR_SERVICE) as SensorManager
++//        accelerometer = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
++//
++//        if (accelerometer == null) sensorValueText.text = "Accelerometer not found"
++//
++//        // STEP 1: Collect
++//        collectWalkingButton.setOnClickListener {
++//            state = State.COLLECTING
++//            collectingLabel = "walking"
++//            magWindow.clear()
++//            sensorValueText.text = "Collecting walking samples"
++//        }
++//
++//        collectIdleButton.setOnClickListener {
++//            state = State.COLLECTING
++//            collectingLabel = "idle"
++//            magWindow.clear()
++//            sensorValueText.text = "Collecting idle samples"
++//        }
++//
++//        stopCollectButton.setOnClickListener {
++//            if (state == State.COLLECTING) {
++//                state = State.IDLE
++//                sensorValueText.text = "Stopped.\nWalking: ${knn.getWalkingCount()}  Idle: ${knn.getIdleCount()}"
++//            }
++//        }
++//
++//        // STEP 2: Train
++//        trainButton.setOnClickListener {
++//            if (knn.isEmpty()) {
++//                sensorValueText.text = "No samples collected"
++//                return@setOnClickListener
++//            }
++//            knn.train()
++//            knn.saveToFile(filesDir)
++//            state = State.TRAINED
++//            sensorValueText.text = "KNN trained!\nWalking: ${knn.getTrainedWalkingCount()}  Idle: ${knn.getTrainedIdleCount()}"
++//        }
++//
++//        // STEP 3+4: Test
++//        testButton.setOnClickListener {
++//            if (!knn.isTrained) {
++//                sensorValueText.text = "Train KNN first"
++//                return@setOnClickListener
++//            }
++//            state = State.TESTING
++//            magWindow.clear()
++//            sensorValueText.text = "Recording test sample"
++//            resultText.text = "—"
++//        }
++//
++//        knn.loadFromFile(filesDir)
++//        if (knn.isTrained) {
++//            state = State.TRAINED
++//            sensorValueText.text = "Loaded saved model!\nWalking: ${knn.getTrainedWalkingCount()}  Idle: ${knn.getTrainedIdleCount()}"
++//        }
++//
++//        evaluateButton.setOnClickListener {
++//            if (knn.isEmpty()) {
++//                sensorValueText.text = "Collect samples first!"
++//                return@setOnClickListener
++//            }
++//
++//            val (accuracy, confusion) = knn.trainTestSplit(testRatio = 0.2f)
++//
++//            // Format confusion matrix for display
++//            val result = buildString {
++//                appendLine("Accuracy: ${"%.1f".format(accuracy * 100)}%")
++//                appendLine()
++//                appendLine("Confusion Matrix:")
++//                appendLine("Actual \\ Predicted  walking  idle")
++//
++//                confusion.forEach { (actual, predictions) ->
++//                    val walkPred = predictions["walking"] ?: 0
++//                    val idlePred = predictions["idle"] ?: 0
++//                    appendLine("$actual:   walking=$walkPred  idle=$idlePred")
++//                }
++//            }
++//            sensorValueText.text = result
++//        }
++//    }
++//
++//    override fun onResume() {
++//        super.onResume()
++//        accelerometer?.let {
++//            sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME)
++//        }
++//    }
++//
++//    override fun onPause() {
++//        super.onPause()
++//        sensorManager.unregisterListener(this)
++//    }
++//
++//    override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
++//
++//    @SuppressLint("SetTextI18n")
++//    override fun onSensorChanged(event: SensorEvent?) {
++//        if (event == null || event.sensor.type != Sensor.TYPE_ACCELEROMETER) return
++//
++//        val x = event.values[0]
++//        val y = event.values[1]
++//        val z = event.values[2]
++//
++//        // Low pass filter
++//        filteredX = SensorFeatureExtractor.lowPassFilter(x, filteredX)
++//        filteredY = SensorFeatureExtractor.lowPassFilter(y, filteredY)
++//        filteredZ = SensorFeatureExtractor.lowPassFilter(z, filteredZ)
++//
++//        val magnitude = sqrt(filteredX * filteredX + filteredY * filteredY + filteredZ * filteredZ)
++//
++//        // Always update display
++//        accelValuesText.text = "x: %.2f  y: %.2f  z: %.2f".format(x, y, z)
++//        signalPlot.addPoint(magnitude, filteredX, filteredY, filteredZ)
++//
++//        if (state == State.IDLE || state == State.TRAINED) return
++//
++//        // Add to windows
++//        fun addToWindow(window: ArrayDeque<Float>, value: Float) {
++//            if (window.size >= windowSize) window.removeFirst()
++//            window.addLast(value)
++//        }
++//        addToWindow(magWindow, magnitude)
++//        addToWindow(xWindow, filteredX)
++//        addToWindow(yWindow, filteredY)
++//        addToWindow(zWindow, filteredZ)
++//
++//        if (state == State.COLLECTING) {
++//            sampleCountText.text = "Walking: ${knn.getWalkingCount()}  Idle: ${knn.getIdleCount()}"
++//            sensorValueText.text = "Collecting $collectingLabel\nWindow: ${magWindow.size}/$windowSize"
++//        }
++//
++//        if (magWindow.size < windowSize) return
++//
++//        val features = SensorFeatureExtractor.extractFeatures(magWindow, xWindow, yWindow, zWindow)
++//
++//        when (state) {
++//            State.COLLECTING -> {
++//                knn.addSample(features, collectingLabel)
++//                sampleCountText.text = "Walking: ${knn.getWalkingCount()}  Idle: ${knn.getIdleCount()}"
++//                magWindow.clear()
++//            }
++//            State.TESTING -> {
++//                val prediction = knn.classify(features)
++//                resultText.text = if (prediction == "walking") "WALKING" else "IDLE"
++//                sensorValueText.text = "mean=%.2f range=%.2f var=%.2f".format(
++//                    features[0], features[1], features[2]
++//                )
++//                state = State.TRAINED
++//            }
++//            else -> {}
++//        }
++//    }
++//}
+\ No newline at end of file
+diff --git a/app/src/main/java/com/example/simplesensor/activity/SensorFeatureExtractor.kt b/app/src/main/java/com/example/simplesensor/activity/SensorFeatureExtractor.kt
+new file mode 100644
+index 0000000..575fa93
+--- /dev/null
++++ b/app/src/main/java/com/example/simplesensor/activity/SensorFeatureExtractor.kt
+@@ -0,0 +1,43 @@
++package com.example.simplesensor.activity
++
++import kotlin.math.sqrt
++
++object SensorFeatureExtractor {
++
++    fun extractFeatures(
++        mag: ArrayDeque<Float>,
++        x: ArrayDeque<Float>,
++        y: ArrayDeque<Float>,
++        z: ArrayDeque<Float>
++    ): FloatArray {
++        val mean     = mag.average().toFloat()
++        val variance = mag.map { (it - mean) * (it - mean) }.average().toFloat()
++        val range    = mag.max() - mag.min()
++        val zcr      = zeroCrossingRate(mag, mean)
++        val covXY    = covariance(x, y)
++        val covXZ    = covariance(x, z)
++        val covYZ    = covariance(y, z)
++
++        return floatArrayOf(mean, range, variance, zcr, covXY, covXZ, covYZ)
++    }
++
++    private fun zeroCrossingRate(window: ArrayDeque<Float>, mean: Float): Float {
++        var crossings = 0
++        for (i in 1 until window.size) {
++            if ((window[i-1] - mean) * (window[i] - mean) < 0) crossings++
++        }
++        return crossings.toFloat() / window.size
++    }
++
++    private fun covariance(a: ArrayDeque<Float>, b: ArrayDeque<Float>): Float {
++        val meanA = a.average().toFloat()
++        val meanB = b.average().toFloat()
++        return a.indices.sumOf { i ->
++            ((a[i] - meanA) * (b[i] - meanB)).toDouble()
++        }.toFloat() / a.size
++    }
++
++    fun lowPassFilter(input: Float, prev: Float, alpha: Float = 0.8f): Float {
++        return alpha * prev + (1 - alpha) * input
++    }
++}
+\ No newline at end of file
+diff --git a/app/src/main/java/com/example/simplesensor/activity/SignalPlotView.kt b/app/src/main/java/com/example/simplesensor/activity/SignalPlotView.kt
+new file mode 100644
+index 0000000..e4b1659
+--- /dev/null
++++ b/app/src/main/java/com/example/simplesensor/activity/SignalPlotView.kt
+@@ -0,0 +1,81 @@
++package com.example.simplesensor.activity
++
++import android.content.Context
++import android.graphics.Canvas
++import android.graphics.Color
++import android.graphics.Paint
++import android.util.AttributeSet
++import android.view.View
++
++class SignalPlotView @JvmOverloads constructor(
++    context: Context,
++    attrs: AttributeSet? = null
++) : View(context, attrs) {
++
++    private val paintMag  = Paint().apply { color = Color.WHITE;  strokeWidth = 3f; isAntiAlias = true }
++    private val paintX    = Paint().apply { color = Color.RED;    strokeWidth = 2f; isAntiAlias = true }
++    private val paintY    = Paint().apply { color = Color.GREEN;  strokeWidth = 2f; isAntiAlias = true }
++    private val paintZ    = Paint().apply { color = Color.YELLOW; strokeWidth = 2f; isAntiAlias = true }
++    private val paintBg   = Paint().apply { color = Color.BLACK }
++    private val paintGrid = Paint().apply { color = Color.DKGRAY; strokeWidth = 1f }
++    private val paintText = Paint().apply { color = Color.WHITE;  textSize = 28f;   isAntiAlias = true }
++
++    private val maxPoints = 100
++    private val magData = ArrayDeque<Float>()
++    private val xData   = ArrayDeque<Float>()
++    private val yData   = ArrayDeque<Float>()
++    private val zData   = ArrayDeque<Float>()
++
++    fun addPoint(mag: Float, x: Float, y: Float, z: Float) {
++        fun add(q: ArrayDeque<Float>, v: Float) {
++            if (q.size >= maxPoints) q.removeFirst()
++            q.addLast(v)
++        }
++        add(magData, mag)
++        add(xData, x)
++        add(yData, y)
++        add(zData, z)
++        invalidate()
++    }
++
++    override fun onDraw(canvas: Canvas) {
++        super.onDraw(canvas)
++
++        canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), paintBg)
++
++        canvas.drawLine(0f, height / 2f, width.toFloat(), height / 2f, paintGrid)
++
++        canvas.drawLine(0f, height * 0.25f, width.toFloat(), height * 0.25f, paintGrid)
++        canvas.drawLine(0f, height * 0.75f, width.toFloat(), height * 0.75f, paintGrid)
++
++        drawSignal(canvas, magData, paintMag, scale = 15f)  // magnitude
++        drawSignal(canvas, xData,   paintX,   scale = 10f)  // x axis
++        drawSignal(canvas, yData,   paintY,   scale = 10f)  // y axis
++        drawSignal(canvas, zData,   paintZ,   scale = 10f)  // z axis
++
++        canvas.drawText("mag", 10f, 30f, paintText.apply { color = Color.WHITE })
++        canvas.drawText("x",   80f, 30f, paintText.apply { color = Color.RED })
++        canvas.drawText("y",  110f, 30f, paintText.apply { color = Color.GREEN })
++        canvas.drawText("z",  140f, 30f, paintText.apply { color = Color.YELLOW })
++    }
++
++    private fun drawSignal(
++        canvas: Canvas,
++        data: ArrayDeque<Float>,
++        paint: Paint,
++        scale: Float
++    ) {
++        if (data.size < 2) return
++
++        val stepX = width.toFloat() / maxPoints
++        val midY  = height / 2f
++
++        for (i in 1 until data.size) {
++            val x1 = (i - 1) * stepX
++            val x2 = i * stepX
++            val y1 = midY - (data[i - 1] * scale)
++            val y2 = midY - (data[i] * scale)
++            canvas.drawLine(x1, y1, x2, y2, paint)
++        }
++    }
++}
+\ No newline at end of file
+diff --git a/app/src/main/java/com/example/simplesensor/activity/TrainingSample.kt b/app/src/main/java/com/example/simplesensor/activity/TrainingSample.kt
+new file mode 100644
+index 0000000..b36db26
+--- /dev/null
++++ b/app/src/main/java/com/example/simplesensor/activity/TrainingSample.kt
+@@ -0,0 +1,7 @@
++package com.example.simplesensor.activity
++
++data class TrainingSample(
++    val features: FloatArray,
++    val label: String,
++    val isTrained: Boolean = false
++)
+\ No newline at end of file
+diff --git a/app/src/main/java/com/example/simplesensor/wifi/localization/WifiLocalizationModels.kt b/app/src/main/java/com/example/simplesensor/wifi/localization/WifiLocalizationModels.kt
+index 991c240..5bade32 100644
+--- a/app/src/main/java/com/example/simplesensor/wifi/localization/WifiLocalizationModels.kt
++++ b/app/src/main/java/com/example/simplesensor/wifi/localization/WifiLocalizationModels.kt
+@@ -1,5 +1,7 @@
+ package com.example.simplesensor.wifi.localization
+ 
++import android.content.Context
++import android.util.Log
+ import com.example.simplesensor.wifi.data.WifiTrainingCsvReader
+ import com.example.simplesensor.wifi.model.RssReading
+ import java.io.File
+@@ -7,6 +9,8 @@ import kotlin.math.exp
+ import kotlin.math.ln
+ import kotlin.math.pow
+ import kotlin.math.sqrt
++import com.google.gson.Gson
++import com.google.gson.reflect.TypeToken
+ 
+ data class WifiScanSample(
+     val cell: String,
+@@ -22,6 +26,7 @@ data class WifiLocalizationBuildResult(
+ data class WifiLocalizationPrediction(
+     val bayesCell: String,
+     val bayesProbabilities: Map<String, Double>,
++    val bayesMode: String,
+     val knnCell: String,
+     val knnNeighborSummary: String,
+     val bssidSignature: List<String>,
+@@ -34,13 +39,20 @@ class WifiLocalizationModel internal constructor(
+     val buildSummary: String
+ ) {
+ 
+-    fun predict(scans: List<WifiScanSample>): WifiLocalizationPrediction {
++    fun predict(scans: List<WifiScanSample>, useParallel: Boolean = false): WifiLocalizationPrediction {
+         val averagedReadings = WifiScanAverager.average(scans)
+-        val bayesPrediction = bayesModel.predict(averagedReadings)
++
++        val bayesPrediction = if (useParallel) {
++            bayesModel.parallelPredict(scans)
++        } else {
++            bayesModel.iterativePredict(scans)
++        }
++
+         val knnPrediction = knnModel.predict(averagedReadings)
+         return WifiLocalizationPrediction(
+             bayesCell = bayesPrediction.cell,
+             bayesProbabilities = bayesPrediction.probabilities,
++            bayesMode = if (useParallel) "parallel" else "serial",
+             knnCell = knnPrediction.cell,
+             knnNeighborSummary = knnPrediction.neighborSummary,
+             bssidSignature = knnModel.signatureBssids,
+@@ -51,7 +63,7 @@ class WifiLocalizationModel internal constructor(
+ 
+ class WifiLocalizationModelBuilder {
+ 
+-    fun build(csvFile: File): WifiLocalizationBuildResult {
++    fun build(csvFile: File, context: Context): WifiLocalizationBuildResult {
+         val scansByCell = WifiTrainingCsvReader.readFreshCellScans(csvFile).toSortedMap()
+         val cells = scansByCell.keys.toList()
+         if (cells.size < MIN_CELLS) {
+@@ -65,15 +77,35 @@ class WifiLocalizationModelBuilder {
+         if (insufficientCells.isNotEmpty()) {
+             throw IllegalStateException(
+                 "Need at least $MIN_SCANS_PER_CELL fresh scans per collected cell. " +
+-                    "Collect more for: ${insufficientCells.joinToString()}."
++                        "Collect more for: ${insufficientCells.joinToString()}."
+             )
+         }
+ 
+         val split = TrainTestSplitter.split(scansByCell)
+-        val bayesModel = BayesianWifiModel.train(split.trainScans, cells)
++
++        val jsonFile = File(context.filesDir, "pmf_tables.json")
++        val csvIsNewer = csvFile.lastModified() > jsonFile.lastModified()
++        val existingPmf = if (!csvIsNewer) BayesianWifiModel.loadPmfFromJson(context) else null
++
++        val bayesModel = if (existingPmf != null) {
++            Log.d("WiFi", "CSV unchanged, loaded PMF from JSON")
++            BayesianWifiModel(cells = cells, likelihoods = existingPmf)
++        } else {
++            Log.d("WiFi", "CSV updated, retraining from scratch")
++            val trained = BayesianWifiModel.train(split.trainScans, cells)
++            BayesianWifiModel.savePmfToJson(context, trained)
++            trained
++        }
++
+         val knnModel = KnnWifiModel.train(split.trainScans)
+-        val bayesAccuracy = split.testScans.accuracy { scan -> bayesModel.predict(scan.readings).cell }
++        val bayesSerialAccuracy = split.testScans.accuracy { scan ->
++            bayesModel.iterativePredict(listOf(scan)).cell
++        }
++        val bayesParallelAccuracy = split.testScans.accuracy { scan ->
++            bayesModel.parallelPredict(listOf(scan)).cell
++        }
+         val knnAccuracy = split.testScans.accuracy { scan -> knnModel.predict(scan.readings).cell }
++
+         val summary = buildString {
+             appendLine("Wi-Fi model built from fresh scans")
+             appendLine("Cells: ${cells.joinToString()}")
+@@ -81,8 +113,9 @@ class WifiLocalizationModelBuilder {
+             cells.forEach { cell -> appendLine("  $cell=${split.trainScans.countCell(cell)}") }
+             appendLine("Test scans:")
+             cells.forEach { cell -> appendLine("  $cell=${split.testScans.countCell(cell)}") }
+-            appendLine("Bayes test accuracy: ${bayesAccuracy.percentString()}")
+-            appendLine("KNN test accuracy: ${knnAccuracy.percentString()}")
++            appendLine("Bayes serial accuracy:   ${bayesSerialAccuracy.percentString()}")
++            appendLine("Bayes parallel accuracy: ${bayesParallelAccuracy.percentString()}")
++            appendLine("KNN accuracy:            ${knnAccuracy.percentString()}")
+             appendLine("KNN filter: alpha-trimmed RSS, reliable/discriminative top ${knnModel.signatureBssids.size}")
+             appendLine("KNN signature BSSIDs:")
+             knnModel.signatureDetails.forEach { detail -> appendLine("  $detail") }
+@@ -150,61 +183,221 @@ internal data class BayesPrediction(
+ 
+ internal class BayesianWifiModel(
+     private val cells: List<String>,
+-    private val likelihoods: Map<String, Map<String, Map<Int, Int>>>,
+-    private val binCountsByBssid: Map<String, Set<Int>>
++    internal val likelihoods: Map<String, Map<String, Map<Int, Double>>>
+ ) {
+ 
++    //Step 5: applying bayes for testing
+     fun predict(readings: List<RssReading>): BayesPrediction {
+         val logScores = cells.associateWith { cell ->
++
++            //p(cell)
+             var score = ln(1.0 / cells.size.toDouble())
++
++            //p(rss/cell)
+             readings.forEach { reading ->
+                 val bin = binRssi(reading.rssiDbm)
+-                val countsByBin = likelihoods[cell]?.get(reading.bssid).orEmpty()
+-                val totalCount = countsByBin.values.sum()
+-                val binSpace = maxOf(binCountsByBssid[reading.bssid]?.size ?: 0, MIN_BIN_SPACE)
+-                val binCount = countsByBin[bin] ?: 0
+-                val probability = (binCount + SMOOTHING_ALPHA) / (totalCount + SMOOTHING_ALPHA * binSpace)
++                val probability = likelihoods[cell]?.get(reading.bssid)?.get(bin) ?: 1e-10
+                 score += ln(probability)
+             }
+             score
+         }
+ 
++        //convert log scores back to probabilities and make them sum to 1
+         val maxLog = logScores.values.max()
+         val expScores = logScores.mapValues { (_, logScore) -> exp(logScore - maxLog) }
+-        val normalizer = expScores.values.sum()
+-        val probabilities = expScores.mapValues { (_, score) -> score / normalizer }
++        val total = expScores.values.sum()
++        val probabilities = expScores.mapValues { (_, score) -> score / total }
++
+         val predictedCell = probabilities.maxWith(
+-            compareBy<Map.Entry<String, Double>> { entry -> entry.value }.thenByDescending { entry -> entry.key }
++            compareBy<Map.Entry<String, Double>> { entry -> entry.value }
++                .thenByDescending { entry -> entry.key }
+         ).key
+-        return BayesPrediction(
+-            cell = predictedCell,
+-            probabilities = probabilities.toSortedMap()
+-        )
++
++        return BayesPrediction(cell = predictedCell, probabilities = probabilities.toSortedMap())
++    }
++
++    // Step 6: iterate over scans, updating prior each time, stop when confident enough
++    fun iterativePredict(
++        scans: List<WifiScanSample>,
++        threshold: Double = 0.80,
++        steadyStateDelta: Double = 0.01,
++        maxIterations: Int = 10
++    ): BayesPrediction {
++
++        var prior = cells.associateWith { 1.0 / cells.size }
++        var result = BayesPrediction(cell = cells.first(), probabilities = prior)
++        var prevMaxProb = 0.0
++
++        scans.take(maxIterations).forEachIndexed { index, scan ->
++
++            val logScores = cells.associateWith { cell ->
++                var score = ln(prior[cell]!!)
++                scan.readings.forEach { reading ->
++                    val bin = binRssi(reading.rssiDbm)
++                    val probability = likelihoods[cell]?.get(reading.bssid)?.get(bin) ?: 1e-10
++                    score += ln(probability)
++                }
++                score
++            }
++
++            // normalise
++            val maxLog = logScores.values.max()
++            val expScores = logScores.mapValues { (_, logScore) -> exp(logScore - maxLog) }
++            val total = expScores.values.sum()
++            val probabilities = expScores.mapValues { (_, score) -> score / total }
++            val predictedCell = probabilities.maxWith(
++                compareBy<Map.Entry<String, Double>> { entry -> entry.value }
++                    .thenByDescending { entry -> entry.key }
++            ).key
++
++            result = BayesPrediction(cell = predictedCell, probabilities = probabilities.toSortedMap())
++            val maxProb = probabilities.values.max()
++
++            Log.d("WiFi", "Scan ${index + 1}: prediction=$predictedCell confidence=${"%.3f".format(maxProb)}")
++
++            // stopping condition 1: confident enough
++            if (maxProb >= threshold) {
++                Log.d("WiFi", "Stopped: threshold reached at scan ${index + 1}")
++                return result
++            }
++
++            // stopping condition 2: steady state, posterior barely changed
++            if (index > 0 && Math.abs(maxProb - prevMaxProb) < steadyStateDelta) {
++                Log.d("WiFi", "Stopped: steady state at scan ${index + 1}")
++                return result
++            }
++
++            // feed posterior as next prior
++            prior = probabilities
++            prevMaxProb = maxProb
++        }
++
++        return result
++    }
++
++    fun parallelPredict(
++        scans: List<WifiScanSample>,
++        maxIterations: Int = 10
++    ): BayesPrediction {
++
++        // uniform prior, same for every scan
++        val uniformPrior = cells.associateWith { 1.0 / cells.size }
++
++        // collect posteriors from each scan independently
++        val allPosteriors = scans.take(maxIterations).map { scan ->
++            val logScores = cells.associateWith { cell ->
++                var score = ln(uniformPrior[cell]!!)
++                scan.readings.forEach { reading ->
++                    val bin = binRssi(reading.rssiDbm)
++                    val probability = likelihoods[cell]?.get(reading.bssid)?.get(bin) ?: 1e-10
++                    score += ln(probability)
++                }
++                score
++            }
++            val maxLog = logScores.values.max()
++            val expScores = logScores.mapValues { (_, logScore) -> exp(logScore - maxLog) }
++            val total = expScores.values.sum()
++            expScores.mapValues { (_, score) -> score / total }
++        }
++
++        // average all posteriors together
++        val finalProbabilities = cells.associateWith { cell ->
++            allPosteriors.map { it[cell]!! }.average()
++        }.toSortedMap()
++
++        val predictedCell = finalProbabilities.maxWith(
++            compareBy<Map.Entry<String, Double>> { entry -> entry.value }
++                .thenByDescending { entry -> entry.key }
++        ).key
++
++        return BayesPrediction(cell = predictedCell, probabilities = finalProbabilities)
+     }
+ 
++
+     companion object {
++
++        //building pmf
+         fun train(scans: List<WifiScanSample>, cells: List<String>): BayesianWifiModel {
+-            val likelihoods = mutableMapOf<String, MutableMap<String, MutableMap<Int, Int>>>()
+-            val binsByBssid = mutableMapOf<String, MutableSet<Int>>()
++
++            //Step 2.1
++            val rawReadings = mutableMapOf<String, MutableMap<String, MutableList<Int>>>()
+             scans.forEach { scan ->
+-                val cellMap = likelihoods.getOrPut(scan.cell) { mutableMapOf() }
++                val cellMap = rawReadings.getOrPut(scan.cell) { mutableMapOf() }
+                 scan.readings.forEach { reading ->
+-                    val bin = binRssi(reading.rssiDbm)
+-                    binsByBssid.getOrPut(reading.bssid) { mutableSetOf() }.add(bin)
+-                    val bssidMap = cellMap.getOrPut(reading.bssid) { mutableMapOf() }
+-                    bssidMap[bin] = (bssidMap[bin] ?: 0) + 1
++                    cellMap.getOrPut(reading.bssid) { mutableListOf() }.add(reading.rssiDbm)
++                }
++            }
++
++            //pmf table/bssid cell
++            val likelihoods = mutableMapOf<String, MutableMap<String, MutableMap<Int, Double>>>()
++            rawReadings.forEach { (cell, cellMap) ->
++                val pmfForCell = mutableMapOf<String, MutableMap<Int, Double>>()
++                cellMap.forEach { (bssid, rssiReadings) ->
++
++                    //Step 2.2-gather features after cleaning
++                    val cleanReadings = rssiReadings.trimmed()
++
++                    //Step 2.3(histogram)
++                    val counts = mutableMapOf<Int, Int>()
++                    cleanReadings.forEach { rssi ->
++                        val bin = binRssi(rssi)
++                        counts[bin] = (counts[bin] ?: 0) + 1
++                    }
++
++                    //Step 2.4(get pmf)
++                    val total = counts.values.sum().toDouble()
++                    pmfForCell[bssid] = counts.mapValues { (_, c) -> c / total }.toMutableMap()
+                 }
++                likelihoods[cell] = pmfForCell
+             }
+-            return BayesianWifiModel(cells = cells, likelihoods = likelihoods, binCountsByBssid = binsByBssid)
++
++            //Step 3: store pmf in phone
++            return BayesianWifiModel(cells = cells, likelihoods = likelihoods)
++        }
++
++
++
++        //alpha trimming(20%)
++        private fun List<Int>.trimmed(): List<Int> {
++            if (size < MIN_READINGS_TO_TRIM) return this
++            val sorted = sorted()
++            val cutoff = (size * TRIM_FRACTION).toInt()
++            return sorted.drop(cutoff).dropLast(cutoff).ifEmpty { sorted }
+         }
+ 
+-        private const val RSS_BIN_SIZE_DBM = 5
+-        private const val MIN_BIN_SPACE = 12
+-        private const val SMOOTHING_ALPHA = 1.0
++        private const val BIN_SIZE_DBM = 5
++        private const val TRIM_FRACTION = 0.2
++        private const val MIN_READINGS_TO_TRIM = 5
+ 
+         fun binRssi(rssiDbm: Int): Int {
+-            return Math.floorDiv(rssiDbm, RSS_BIN_SIZE_DBM) * RSS_BIN_SIZE_DBM
++            return Math.floorDiv(rssiDbm, BIN_SIZE_DBM) * BIN_SIZE_DBM
++        }
++
++        fun savePmfToJson(context: Context, model: BayesianWifiModel) {
++            val gson = Gson()
++            val json = gson.toJson(model.likelihoods)
++            val file = File(context.filesDir, "pmf_tables.json")
++            file.writeText(json)
++            Log.d("WiFi", "PMF saved to ${file.absolutePath}")
++        }
++
++        fun loadPmfFromJson(context: Context): Map<String, Map<String, Map<Int, Double>>>? {
++            val file = File(context.filesDir, "pmf_tables.json")
++            if (!file.exists()) return null
++            val gson = Gson()
++
++            // Gson loads Int keys as String, so we parse as String first then convert
++            val type = object : TypeToken<Map<String, Map<String, Map<String, Double>>>>() {}.type
++            val rawMap: Map<String, Map<String, Map<String, Double>>> = gson.fromJson(file.readText(), type)
++
++            // convert String keys back to Int
++            return rawMap.mapValues { (_, cellMap) ->
++                cellMap.mapValues { (_, bssidMap) ->
++                    bssidMap.mapKeys { (key, _) -> key.toInt() }
++                }
++            }
+         }
++
+     }
+ }
+ 
+@@ -221,6 +414,13 @@ internal class KnnWifiModel(
+     val signatureDetails: List<String> = signatureFeatures.map { feature -> feature.format() }
+ 
+     fun predict(readings: List<RssReading>): KnnPrediction {
++        val visibleBssids = readings.map { it.bssid }.toSet()
++        val signatureVisible = signatureBssids.count { it in visibleBssids }
++        Log.d("KNN", "Signature BSSIDs visible: $signatureVisible / ${signatureBssids.size}")
++        signatureBssids.forEach { bssid ->
++            val seen = if (bssid in visibleBssids) "SEEN" else "MISSING"
++            Log.d("KNN", "  $bssid: $seen")
++        }
+         val vector = readings.toVector(signatureBssids)
+         val neighbors = trainVectors
+             .map { trainVector ->
+@@ -249,11 +449,11 @@ internal class KnnWifiModel(
+             return KnnWifiModel(signatureFeatures = signatureFeatures, trainVectors = trainVectors)
+         }
+ 
+-        private const val SIGNATURE_SIZE = 10
++        private const val SIGNATURE_SIZE = 20
+         private const val K = 3
+         private const val MISSING_RSSI_DBM = -100
+-        private const val MIN_OBSERVED_SCANS = 3
+-        private const val MIN_SINGLE_CELL_SCANS = 4
++        private const val MIN_OBSERVED_SCANS = 2
++        private const val MIN_SINGLE_CELL_SCANS = 3
+ 
+         private fun List<RssReading>.toVector(signatureBssids: List<String>): List<Double> {
+             val readingsByBssid = groupBy { reading -> reading.bssid }
+@@ -380,5 +580,6 @@ internal fun List<Int>.stableRssi(): Int {
+     return trimmedValues.average().toInt()
+ }
+ 
++
+ private const val ALPHA_TRIM_FRACTION = 0.2
+ private const val MIN_ALPHA_TRIM_SAMPLE_COUNT = 5
+diff --git a/app/src/main/res/layout/activity_main.xml b/app/src/main/res/layout/activity_main.xml
+index c4e888a..14f6912 100644
+--- a/app/src/main/res/layout/activity_main.xml
++++ b/app/src/main/res/layout/activity_main.xml
+@@ -249,24 +249,40 @@
+                 android:textSize="13sp" />
+ 
+             <LinearLayout
+-                android:layout_width="wrap_content"
++                android:layout_width="match_parent"
+                 android:layout_height="wrap_content"
+                 android:layout_gravity="center_horizontal"
+                 android:layout_marginTop="16dp"
+-                android:orientation="horizontal">
++                android:orientation="vertical">
+ 
+-                <Button
+-                    android:id="@+id/build_model"
++                <LinearLayout
+                     android:layout_width="wrap_content"
+                     android:layout_height="wrap_content"
+-                    android:layout_marginEnd="8dp"
+-                    android:text="@string/build_model" />
++                    android:layout_gravity="center_horizontal"
++                    android:orientation="horizontal">
++
++                    <Button
++                        android:id="@+id/build_model"
++                        android:layout_width="wrap_content"
++                        android:layout_height="wrap_content"
++                        android:layout_marginEnd="8dp"
++                        android:text="@string/build_model" />
++
++                    <Button
++                        android:id="@+id/predict_location"
++                        android:layout_width="wrap_content"
++                        android:layout_height="wrap_content"
++                        android:text="@string/predict_location" />
++
++                </LinearLayout>
+ 
+                 <Button
+-                    android:id="@+id/predict_location"
++                    android:id="@+id/bayes_mode_toggle"
+                     android:layout_width="wrap_content"
+                     android:layout_height="wrap_content"
+-                    android:text="@string/predict_location" />
++                    android:layout_gravity="center_horizontal"
++                    android:layout_marginTop="8dp"
++                    android:text="@string/mode_serial" />
+ 
+             </LinearLayout>
+ 
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index c6bcaba..f8a121b 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -24,7 +24,7 @@
+     <string name="wifi_file_initial">CSV file will appear here after launch</string>
+     <string name="cell_scan_counter_initial">Selected cell usable saved scans: 0 fresh\nSelected cell usable RSS samples: 0\nSelected cell old cached rows ignored: 0 scans, 0 samples\nThis run saved: 0 fresh scans, 0 RSS samples\nThis run ignored cached scans: 0</string>
+     <string name="build_model">Build Wi-Fi Model</string>
+-    <string name="predict_location">Predict for 30s</string>
++    <string name="predict_location">Predict for 20s</string>
+     <string name="clear_wifi_csv">Clear Wi-Fi CSV</string>
+     <string name="prediction_initial">Build a Wi-Fi model after collecting fresh samples for at least two cells</string>
+     <string name="wifi_table_title">Closest Wi-Fi sources by RSSI</string>
+@@ -33,4 +33,7 @@
+     <string name="wifi_summary_title">Summary after stopping collection</string>
+     <string name="wifi_summary_initial">Stop collection to show filtered RSS summary</string>
+     <string name="wifi_log_initial">Each scan will log AP SSID/BSSID/RSSI readings</string>
++    <string name="mode_serial">Mode: Serial</string>
++<!--    <string name="mode_serial">Mode: Serial</string>-->
++    <string name="mode_parallel">Mode: Parallel</string>
+ </resources>
+diff --git a/gradle/libs.versions.toml b/gradle/libs.versions.toml
+index 4553eb5..cf35961 100644
+--- a/gradle/libs.versions.toml
++++ b/gradle/libs.versions.toml
+@@ -1,6 +1,7 @@
+ [versions]
+ agp = "9.1.1"
+ coreKtx = "1.10.1"
++gson = "2.10.1"
+ junit = "4.13.2"
+ junitVersion = "1.1.5"
+ espressoCore = "3.5.1"
+@@ -12,6 +13,7 @@ constraintlayout = "2.2.1"
+ 
+ [libraries]
+ androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
++gson = { module = "com.google.code.gson:gson", version.ref = "gson" }
+ junit = { group = "junit", name = "junit", version.ref = "junit" }
+ androidx-junit = { group = "androidx.test.ext", name = "junit", version.ref = "junitVersion" }
+ androidx-espresso-core = { group = "androidx.test.espresso", name = "espresso-core", version.ref = "espressoCore" }
