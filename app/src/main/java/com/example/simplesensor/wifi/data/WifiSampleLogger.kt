@@ -58,6 +58,20 @@ class WifiSampleLogger(context: Context) {
     private companion object {
         const val FILE_NAME = "wifi_rss_samples.csv"
         const val CSV_HEADER =
-            "timestamp_ms,timestamp,cell,result_type,scan_size,rank,ssid,bssid,rssi_dbm,frequency_mhz,capabilities,channel_width,is_passpoint,is_80211mc_responder,is_locally_administered_bssid\n"
+            "timestamp_ms," +
+            "timestamp," +
+            "cell,result_type," +
+            "scan_size," +
+            "rank," +
+            "ssid," +
+            "bssid," +
+            "rssi_dbm," +
+            "frequency_mhz," +
+            "capabilities," +
+            "channel_width," +
+            "is_passpoint," +
+            "is_80211mc_responder," +
+            "is_locally_administered_bssid" +
+            "\n"
     }
 }

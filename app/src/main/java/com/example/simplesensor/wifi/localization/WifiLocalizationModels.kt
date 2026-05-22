@@ -85,7 +85,11 @@ class WifiLocalizationModelBuilder {
 
         val jsonFile = File(context.filesDir, "pmf_tables.json")
         val csvIsNewer = csvFile.lastModified() > jsonFile.lastModified()
-        val existingPmf = if (!csvIsNewer) BayesianWifiModel.loadPmfFromJson(context) else null
+        val existingPmf = if (!csvIsNewer && BayesianWifiModel.isSavedPmfCurrent(context)) {
+            BayesianWifiModel.loadPmfFromJson(context)
+        } else {
+            null
+        }
 
         val bayesModel = if (existingPmf != null) {
             Log.d("WiFi", "CSV unchanged, loaded PMF from JSON")
@@ -115,6 +119,7 @@ class WifiLocalizationModelBuilder {
             cells.forEach { cell -> appendLine("  $cell=${split.testScans.countCell(cell)}") }
             appendLine("Bayes serial accuracy:   ${bayesSerialAccuracy.percentString()}")
             appendLine("Bayes parallel accuracy: ${bayesParallelAccuracy.percentString()}")
+            appendLine("Bayes filter: smoothed PMF, reliable/discriminative top BSSIDs")
             appendLine("KNN accuracy:            ${knnAccuracy.percentString()}")
             appendLine("KNN filter: alpha-trimmed RSS, reliable/discriminative top ${knnModel.signatureBssids.size}")
             appendLine("KNN signature BSSIDs:")
@@ -181,22 +186,32 @@ internal data class BayesPrediction(
     val probabilities: Map<String, Double>
 )
 
+private data class BayesAccessPointFeature(
+    val bssid: String,
+    val observedScanCount: Int,
+    val separationScore: Int
+)
+
 internal class BayesianWifiModel(
     private val cells: List<String>,
     internal val likelihoods: Map<String, Map<String, Map<Int, Double>>>
 ) {
+    private val modelBssids: Set<String> = likelihoods.values
+        .flatMap { cellLikelihoods -> cellLikelihoods.keys }
+        .toSet()
 
-    //Step 5: applying bayes for testing
+    // applying bayes for testing
     fun predict(readings: List<RssReading>): BayesPrediction {
+        val bayesReadings = readings.filterForBayes()
         val logScores = cells.associateWith { cell ->
 
             //p(cell)
             var score = ln(1.0 / cells.size.toDouble())
 
             //p(rss/cell)
-            readings.forEach { reading ->
+            bayesReadings.forEach { reading ->
                 val bin = binRssi(reading.rssiDbm)
-                val probability = likelihoods[cell]?.get(reading.bssid)?.get(bin) ?: 1e-10
+                val probability = probabilityFor(cell, reading.bssid, bin)
                 score += ln(probability)
             }
             score
@@ -216,25 +231,24 @@ internal class BayesianWifiModel(
         return BayesPrediction(cell = predictedCell, probabilities = probabilities.toSortedMap())
     }
 
-    // Step 6: iterate over scans, updating prior each time, stop when confident enough
+    //iterate over scans, updating prior each time, stop when confident enough
     fun iterativePredict(
         scans: List<WifiScanSample>,
-        threshold: Double = 0.80,
-        steadyStateDelta: Double = 0.01,
+        threshold: Double = 0.999,
         maxIterations: Int = 10
     ): BayesPrediction {
 
         var prior = cells.associateWith { 1.0 / cells.size }
         var result = BayesPrediction(cell = cells.first(), probabilities = prior)
-        var prevMaxProb = 0.0
 
         scans.take(maxIterations).forEachIndexed { index, scan ->
+            val bayesReadings = scan.readings.filterForBayes()
 
             val logScores = cells.associateWith { cell ->
                 var score = ln(prior[cell]!!)
-                scan.readings.forEach { reading ->
+                bayesReadings.forEach { reading ->
                     val bin = binRssi(reading.rssiDbm)
-                    val probability = likelihoods[cell]?.get(reading.bssid)?.get(bin) ?: 1e-10
+                    val probability = probabilityFor(cell, reading.bssid, bin)
                     score += ln(probability)
                 }
                 score
@@ -255,21 +269,12 @@ internal class BayesianWifiModel(
 
             Log.d("WiFi", "Scan ${index + 1}: prediction=$predictedCell confidence=${"%.3f".format(maxProb)}")
 
-            // stopping condition 1: confident enough
             if (maxProb >= threshold) {
                 Log.d("WiFi", "Stopped: threshold reached at scan ${index + 1}")
                 return result
             }
 
-            // stopping condition 2: steady state, posterior barely changed
-            if (index > 0 && Math.abs(maxProb - prevMaxProb) < steadyStateDelta) {
-                Log.d("WiFi", "Stopped: steady state at scan ${index + 1}")
-                return result
-            }
-
-            // feed posterior as next prior
-            prior = probabilities
-            prevMaxProb = maxProb
+            prior = softenPosterior(probabilities)
         }
 
         return result
@@ -285,11 +290,12 @@ internal class BayesianWifiModel(
 
         // collect posteriors from each scan independently
         val allPosteriors = scans.take(maxIterations).map { scan ->
+            val bayesReadings = scan.readings.filterForBayes()
             val logScores = cells.associateWith { cell ->
                 var score = ln(uniformPrior[cell]!!)
-                scan.readings.forEach { reading ->
+                bayesReadings.forEach { reading ->
                     val bin = binRssi(reading.rssiDbm)
-                    val probability = likelihoods[cell]?.get(reading.bssid)?.get(bin) ?: 1e-10
+                    val probability = probabilityFor(cell, reading.bssid, bin)
                     score += ln(probability)
                 }
                 score
@@ -313,51 +319,150 @@ internal class BayesianWifiModel(
         return BayesPrediction(cell = predictedCell, probabilities = finalProbabilities)
     }
 
+    private fun List<RssReading>.filterForBayes(): List<RssReading> {
+        if (modelBssids.isEmpty()) {
+            return emptyList()
+        }
+        return filter { reading -> reading.bssid in modelBssids }
+            .sortedByDescending { reading -> reading.rssiDbm }
+            .take(MAX_BAYES_READINGS_PER_SCAN)
+    }
+
+    private fun probabilityFor(cell: String, bssid: String, bin: Int): Double {
+        val probabilitiesByBin = likelihoods[cell]?.get(bssid)
+        if (probabilitiesByBin.isNullOrEmpty()) {
+            return UNKNOWN_BSSID_PROBABILITY
+        }
+
+        return probabilitiesByBin[bin] ?: unseenBinProbability(probabilitiesByBin)
+    }
+
+    private fun unseenBinProbability(probabilitiesByBin: Map<Int, Double>): Double {
+        val weakestKnownProbability = probabilitiesByBin.values.minOrNull() ?: UNKNOWN_BSSID_PROBABILITY
+        return (weakestKnownProbability * UNSEEN_BIN_FRACTION)
+            .coerceAtLeast(MIN_UNSEEN_BIN_PROBABILITY)
+            .coerceAtMost(MAX_UNSEEN_BIN_PROBABILITY)
+    }
+
+    private fun softenPosterior(posterior: Map<String, Double>): Map<String, Double> {
+        val uniformProbability = 1.0 / cells.size.toDouble()
+        val softened = cells.associateWith { cell ->
+            val posteriorProbability = posterior[cell] ?: uniformProbability
+            (SERIAL_MEMORY_WEIGHT * posteriorProbability) +
+                ((1.0 - SERIAL_MEMORY_WEIGHT) * uniformProbability)
+        }
+        val total = softened.values.sum()
+        return softened.mapValues { (_, probability) -> probability / total }
+    }
 
     companion object {
 
         //building pmf
         fun train(scans: List<WifiScanSample>, cells: List<String>): BayesianWifiModel {
+            val selectedBssids = selectBayesBssids(scans)
+            if (selectedBssids.isEmpty()) {
+                throw IllegalStateException("No reliable BSSIDs found for Bayes. Collect more fresh scans per cell.")
+            }
 
-            //Step 2.1
             val rawReadings = mutableMapOf<String, MutableMap<String, MutableList<Int>>>()
             scans.forEach { scan ->
                 val cellMap = rawReadings.getOrPut(scan.cell) { mutableMapOf() }
                 scan.readings.forEach { reading ->
-                    cellMap.getOrPut(reading.bssid) { mutableListOf() }.add(reading.rssiDbm)
+                    if (reading.bssid in selectedBssids) {
+                        cellMap.getOrPut(reading.bssid) { mutableListOf() }.add(reading.rssiDbm)
+                    }
                 }
             }
 
+            val binsByBssid = rawReadings.values
+                .flatMap { cellMap -> cellMap.entries }
+                .groupBy({ (bssid, _) -> bssid }, { (_, readings) -> readings })
+                .mapValues { (_, readingGroups) ->
+                    readingGroups
+                        .flatten()
+                        .map(::binRssi)
+                        .toSortedSet()
+                }
+
             //pmf table/bssid cell
             val likelihoods = mutableMapOf<String, MutableMap<String, MutableMap<Int, Double>>>()
-            rawReadings.forEach { (cell, cellMap) ->
+            cells.forEach { cell ->
+                val cellMap = rawReadings[cell].orEmpty()
                 val pmfForCell = mutableMapOf<String, MutableMap<Int, Double>>()
-                cellMap.forEach { (bssid, rssiReadings) ->
+                selectedBssids.forEach { bssid ->
+                    val rssiReadings = cellMap[bssid].orEmpty()
+                    val bssidBins = binsByBssid[bssid].orEmpty()
+                    if (bssidBins.isEmpty()) {
+                        return@forEach
+                    }
 
-                    //Step 2.2-gather features after cleaning
+                    //gather features after cleaning
                     val cleanReadings = rssiReadings.trimmed()
 
-                    //Step 2.3(histogram)
+                    //(histogram)
                     val counts = mutableMapOf<Int, Int>()
                     cleanReadings.forEach { rssi ->
                         val bin = binRssi(rssi)
                         counts[bin] = (counts[bin] ?: 0) + 1
                     }
 
-                    //Step 2.4(get pmf)
-                    val total = counts.values.sum().toDouble()
-                    pmfForCell[bssid] = counts.mapValues { (_, c) -> c / total }.toMutableMap()
+                    //get pmf
+                    val total = counts.values.sum().toDouble() + SMOOTHING_ALPHA * bssidBins.size
+                    pmfForCell[bssid] = bssidBins.associateWith { bin ->
+                        ((counts[bin] ?: 0).toDouble() + SMOOTHING_ALPHA) / total
+                    }.toMutableMap()
                 }
                 likelihoods[cell] = pmfForCell
             }
 
-            //Step 3: store pmf in phone
+            //store pmf in phone
             return BayesianWifiModel(cells = cells, likelihoods = likelihoods)
+        }
+
+        private fun selectBayesBssids(scans: List<WifiScanSample>): Set<String> {
+            return scans
+                .flatMap { scan -> scan.readings.map { reading -> scan to reading } }
+                .groupBy { (_, reading) -> reading.bssid }
+                .mapNotNull { (bssid, scanReadings) ->
+                    val scanKeys = scanReadings
+                        .map { (scan, _) -> scan.cell to scan.timestampMs }
+                        .distinct()
+                    val cellsSeen = scanKeys.map { (cell, _) -> cell }.distinct()
+                    val observedScanCount = scanKeys.size
+                    val isReliable = observedScanCount >= MIN_BAYES_OBSERVED_SCANS &&
+                        (cellsSeen.size > 1 || observedScanCount >= MIN_BAYES_SINGLE_CELL_SCANS)
+                    if (!isReliable) {
+                        return@mapNotNull null
+                    }
+
+                    val cellRssi = scanReadings
+                        .groupBy { (scan, _) -> scan.cell }
+                        .mapValues { (_, values) -> values.map { (_, reading) -> reading.rssiDbm }.stableRssi() }
+                    val separationScore = if (cellRssi.size > 1) {
+                        cellRssi.values.max() - cellRssi.values.min()
+                    } else {
+                        0
+                    }
+
+                    BayesAccessPointFeature(
+                        bssid = bssid,
+                        observedScanCount = observedScanCount,
+                        separationScore = separationScore
+                    )
+                }
+                .sortedWith(
+                    compareByDescending<BayesAccessPointFeature> { feature -> feature.separationScore }
+                        .thenByDescending { feature -> feature.observedScanCount }
+                        .thenBy { feature -> feature.bssid }
+                )
+                .take(BAYES_SIGNATURE_SIZE)
+                .map { feature -> feature.bssid }
+                .toSet()
         }
 
 
 
-        //alpha trimming(20%)
+        //alpha trimming (20% trimmed)
         private fun List<Int>.trimmed(): List<Int> {
             if (size < MIN_READINGS_TO_TRIM) return this
             val sorted = sorted()
@@ -368,6 +473,16 @@ internal class BayesianWifiModel(
         private const val BIN_SIZE_DBM = 5
         private const val TRIM_FRACTION = 0.2
         private const val MIN_READINGS_TO_TRIM = 5
+        private const val SMOOTHING_ALPHA = 1.0
+        private const val BAYES_SIGNATURE_SIZE = 12
+        private const val MAX_BAYES_READINGS_PER_SCAN = 12
+        private const val MIN_BAYES_OBSERVED_SCANS = 2
+        private const val MIN_BAYES_SINGLE_CELL_SCANS = 3
+        private const val UNKNOWN_BSSID_PROBABILITY = 0.02
+        private const val MIN_UNSEEN_BIN_PROBABILITY = 0.01
+        private const val MAX_UNSEEN_BIN_PROBABILITY = 0.05
+        private const val UNSEEN_BIN_FRACTION = 0.5
+        private const val SERIAL_MEMORY_WEIGHT = 0.8
 
         fun binRssi(rssiDbm: Int): Int {
             return Math.floorDiv(rssiDbm, BIN_SIZE_DBM) * BIN_SIZE_DBM
@@ -378,7 +493,13 @@ internal class BayesianWifiModel(
             val json = gson.toJson(model.likelihoods)
             val file = File(context.filesDir, "pmf_tables.json")
             file.writeText(json)
+            File(context.filesDir, "pmf_tables_version.txt").writeText(PMF_VERSION)
             Log.d("WiFi", "PMF saved to ${file.absolutePath}")
+        }
+
+        fun isSavedPmfCurrent(context: Context): Boolean {
+            val versionFile = File(context.filesDir, "pmf_tables_version.txt")
+            return versionFile.exists() && versionFile.readText() == PMF_VERSION
         }
 
         fun loadPmfFromJson(context: Context): Map<String, Map<String, Map<Int, Double>>>? {
@@ -398,6 +519,7 @@ internal class BayesianWifiModel(
             }
         }
 
+        private const val PMF_VERSION = "bayes-smoothed-top-bssid-v1"
     }
 }
 
