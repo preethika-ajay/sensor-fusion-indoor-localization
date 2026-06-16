@@ -3,6 +3,7 @@ package com.example.simplesensor
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.AlertDialog
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.hardware.Sensor
 import android.hardware.SensorEvent
@@ -24,6 +25,7 @@ import androidx.activity.ComponentActivity
 import com.example.simplesensor.activity.classifier.KnnClassifier
 import com.example.simplesensor.activity.features.SensorFeatureExtractor
 import com.example.simplesensor.activity.ui.SignalPlotView
+import com.example.simplesensor.particlefilter.PFArrows
 import com.example.simplesensor.wifi.data.WifiDatasetCounter
 import com.example.simplesensor.wifi.data.WifiSampleLogger
 import com.example.simplesensor.wifi.display.WifiDisplayFormatter
@@ -118,7 +120,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     private var useParallelBayes = false
     private lateinit var bayesModeToggle: Button
 
-
+    private lateinit var particleFilterButton: Button
     private val csvFile: File get() = File(wifiSampleLogger.filePath)
     private val wifiStreamRunnable = object : Runnable {
         override fun run() {
@@ -139,6 +141,12 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         setContentView(R.layout.activity_main)
 
         bindViews()
+
+        particleFilterButton.setOnClickListener {
+            val intent = Intent(this, PFArrows::class.java)
+            startActivity(intent)
+        }
+
         setupActivityRecognition()
         setupWifiLocalization()
         showSection(AppSection.ACTIVITY)
@@ -288,6 +296,8 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         wifiLogContainer = findViewById(R.id.wifi_log_container)
         wifiLogText = findViewById(R.id.wifi_log)
         wifiScanButton = findViewById(R.id.wifi_scan)
+
+        particleFilterButton = findViewById(R.id.particle_filter_button)
     }
 
     private fun setupActivityRecognition() {
@@ -375,7 +385,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
             sensorValueText.text = "Activity samples cleared"
         }
 
-        activityKnn.loadFromFile(filesDir)
+        activityKnn.loadModel(this)
         if (activityKnn.isTrained) {
             activityState = ActivityState.TRAINED
             sensorValueText.text =
@@ -397,6 +407,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
             bayesModeToggle.text = if (useParallelBayes) "Mode: Parallel" else "Mode: Serial"
         }
         wifiSampleLogger = WifiSampleLogger(this)
+        wifiSampleLogger.seedFromAssetIfMissing(this)
         wifiFileText.text = "CSV: ${wifiSampleLogger.filePath}"
         setupCellSelector()
         updateSelectedCellScanCounter()

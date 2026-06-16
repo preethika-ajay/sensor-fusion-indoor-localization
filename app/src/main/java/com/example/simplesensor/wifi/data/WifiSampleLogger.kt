@@ -21,6 +21,17 @@ class WifiSampleLogger(context: Context) {
         }
     }
 
+    fun seedFromAssetIfMissing(context: Context, assetName: String = FILE_NAME) {
+        if (outputFile.exists()) {
+            return
+        }
+        context.assets.open(assetName).use { input ->
+            outputFile.outputStream().use { output ->
+                input.copyTo(output)
+            }
+        }
+    }
+
     fun appendScan(cellLabel: String, readings: List<RssReading>, resultType: String) {
         if (!outputFile.exists()) {
             outputFile.writeText(CSV_HEADER)

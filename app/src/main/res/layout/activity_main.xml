@@ -5,12 +5,11 @@
     android:fillViewport="true">
 
     <LinearLayout
-        android:id="@+id/main_layout"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:orientation="vertical"
-        android:padding="24dp">
+        android:orientation="vertical">
 
+        <!-- Tab buttons -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -33,6 +32,14 @@
 
         </LinearLayout>
 
+        <Button
+            android:id="@+id/particle_filter_button"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:text="Particle Filter" />
+
+        <!-- Activity Section -->
         <LinearLayout
             android:id="@+id/activity_section"
             android:layout_width="match_parent"
@@ -163,6 +170,7 @@
 
         </LinearLayout>
 
+        <!-- WiFi Section -->
         <LinearLayout
             android:id="@+id/wifi_section"
             android:layout_width="match_parent"
@@ -376,4 +384,5 @@
         </LinearLayout>
 
     </LinearLayout>
+
 </ScrollView>
