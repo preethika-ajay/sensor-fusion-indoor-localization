@@ -36,6 +36,11 @@ object SensorFeatureExtractor {
         )
     }
 
+    fun isIdle(features: FloatArray): Boolean {
+        if (features.size <= ACCEL_VARIANCE_INDEX) return false
+        return features[ACCEL_VARIANCE_INDEX] < IDLE_VARIANCE_THRESHOLD
+    }
+
     fun isRotationWithoutTranslationLikely(features: FloatArray): Boolean {
         if (features.size <= GYRO_MAX_INDEX) {
             return false
@@ -79,6 +84,7 @@ object SensorFeatureExtractor {
         return alpha * prev + (1 - alpha) * input
     }
 
+    private const val IDLE_VARIANCE_THRESHOLD = 0.01f
     private const val ACCEL_RANGE_INDEX = 1
     private const val ACCEL_VARIANCE_INDEX = 2
     private const val GYRO_MEAN_INDEX = 7

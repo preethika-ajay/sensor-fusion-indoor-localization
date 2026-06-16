@@ -1,5 +1,6 @@
 package com.example.simplesensor.activity.classifier
 
+import android.content.Context
 import com.example.simplesensor.activity.model.TrainingSample
 import java.io.File
 import kotlin.math.sqrt
@@ -74,6 +75,33 @@ class KnnClassifier(private val k: Int = 3) {
             }
         }
         if (trainingData.isNotEmpty()) isTrained = true
+    }
+
+    fun loadFromAssets(context: Context, assetName: String = "motion_model.csv") {
+        context.assets.open(assetName).bufferedReader().useLines { lines ->
+            lines.forEach { line ->
+                val parts = line.split(",")
+                if (parts.size >= 2) {
+                    val features = parts.dropLast(1).mapNotNull { value -> value.toFloatOrNull() }.toFloatArray()
+                    val label = parts.last()
+                    if (features.size != parts.size - 1) {
+                        return@forEach
+                    }
+                    val sample = TrainingSample(features, label, true)
+                    trainingData.add(sample)
+                    collectedSamples.add(sample)
+                }
+            }
+        }
+        if (trainingData.isNotEmpty()) isTrained = true
+    }
+
+    fun loadModel(context: Context) {
+        if (File(context.filesDir, "training_data.csv").exists()) {
+            loadFromFile(context.filesDir)
+        } else {
+            loadFromAssets(context)
+        }
     }
 
     private fun euclideanDistance(a: FloatArray, b: FloatArray): Float {
