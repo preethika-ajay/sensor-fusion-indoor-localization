@@ -26,7 +26,9 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
-        <activity android:name=".particlefilter.PFArrows" />
+        <activity
+            android:name=".particlefilter.PFArrows"
+            android:screenOrientation="portrait" />
     </application>
 
 </manifest>

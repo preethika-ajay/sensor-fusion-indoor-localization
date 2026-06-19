@@ -63,7 +63,7 @@ class WifiLocalizationModel internal constructor(
 
 class WifiLocalizationModelBuilder {
 
-    fun build(csvFile: File, context: Context): WifiLocalizationBuildResult {
+    fun build(csvFile: File, context: Context? = null): WifiLocalizationBuildResult {
         val scansByCell = WifiTrainingCsvReader.readFreshCellScans(csvFile).toSortedMap()
         val cells = scansByCell.keys.toList()
         if (cells.size < MIN_CELLS) {
@@ -83,10 +83,14 @@ class WifiLocalizationModelBuilder {
 
         val split = TrainTestSplitter.split(scansByCell)
 
-        val jsonFile = File(context.filesDir, "pmf_tables.json")
-        val csvIsNewer = csvFile.lastModified() > jsonFile.lastModified()
-        val existingPmf = if (!csvIsNewer && BayesianWifiModel.isSavedPmfCurrent(context)) {
-            BayesianWifiModel.loadPmfFromJson(context)
+        val existingPmf = if (context != null) {
+            val jsonFile = File(context.filesDir, "pmf_tables.json")
+            val csvIsNewer = csvFile.lastModified() > jsonFile.lastModified()
+            if (!csvIsNewer && BayesianWifiModel.isSavedPmfCurrent(context)) {
+                BayesianWifiModel.loadPmfFromJson(context)
+            } else {
+                null
+            }
         } else {
             null
         }
@@ -97,7 +101,7 @@ class WifiLocalizationModelBuilder {
         } else {
             Log.d("WiFi", "CSV updated, retraining from scratch")
             val trained = BayesianWifiModel.train(split.trainScans, cells)
-            BayesianWifiModel.savePmfToJson(context, trained)
+            if (context != null) BayesianWifiModel.savePmfToJson(context, trained)
             trained
         }
 

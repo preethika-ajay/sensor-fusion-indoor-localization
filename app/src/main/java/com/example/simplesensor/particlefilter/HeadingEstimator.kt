@@ -13,6 +13,7 @@ class HeadingEstimator {
     private val magneticValues = FloatArray(3)
     private var hasAccelerometer = false
     private var hasMagnetometer = false
+    private var lastGeomagneticMs: Long = 0L
     private var lastRotationVectorMs: Long = 0L
 
     var headingDegrees: Float? = null
@@ -22,7 +23,12 @@ class HeadingEstimator {
 
     fun onSensorEvent(event: SensorEvent) {
         when (event.sensor.type) {
-            Sensor.TYPE_ROTATION_VECTOR -> updateFromRotationVector(event.values)
+            Sensor.TYPE_GEOMAGNETIC_ROTATION_VECTOR -> updateFromGeomagneticRotationVector(event.values)
+            Sensor.TYPE_ROTATION_VECTOR -> {
+                if (System.currentTimeMillis() - lastGeomagneticMs > GEOMAGNETIC_TIMEOUT_MS) {
+                    updateFromRotationVector(event.values)
+                }
+            }
             Sensor.TYPE_ACCELEROMETER -> {
                 System.arraycopy(event.values, 0, accelerometerValues, 0, 3)
                 hasAccelerometer = true
@@ -37,6 +43,15 @@ class HeadingEstimator {
     }
 
     fun hasHeading(): Boolean = headingDegrees != null
+
+    private fun updateFromGeomagneticRotationVector(values: FloatArray) {
+        SensorManager.getRotationMatrixFromVector(rotationMatrix, values)
+        SensorManager.getOrientation(rotationMatrix, orientation)
+        headingDegrees = normalizeDegrees(Math.toDegrees(orientation[0].toDouble()).toFloat())
+        headingSource = "Geomagnetic rotation vector"
+        lastGeomagneticMs = System.currentTimeMillis()
+        lastRotationVectorMs = lastGeomagneticMs
+    }
 
     private fun updateFromRotationVector(values: FloatArray) {
         SensorManager.getRotationMatrixFromVector(rotationMatrix, values)
@@ -76,5 +91,6 @@ class HeadingEstimator {
 
         private const val FULL_CIRCLE_DEGREES = 360f
         private const val ROTATION_VECTOR_TIMEOUT_MS = 500L
+        private const val GEOMAGNETIC_TIMEOUT_MS = 500L
     }
 }

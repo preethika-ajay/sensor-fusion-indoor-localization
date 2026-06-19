@@ -1,9 +1,9 @@
 <resources>
-    <string name="app_name">SimpleSensor</string>
+    <string name="app_name">Localization</string>
     <string name="activity_tab">Activity</string>
-    <string name="wifi_tab">Wi-Fi</string>
+    <string name="wifi_tab">WiFi</string>
     <string name="activity_title">Activity Recognition</string>
-    <string name="wifi_rss_title">Wi-Fi RSS Localization</string>
+    <string name="wifi_rss_title">WiFi RSS Localization</string>
     <string name="sensor_value_initial">Press Collect to start</string>
     <string name="activity_result_initial">--</string>
     <string name="accel_values_initial">x: --  y: --  z: --</string>
@@ -16,24 +16,10 @@
     <string name="start_activity_prediction">Start Prediction</string>
     <string name="evaluate_activity">Evaluate (80/20)</string>
     <string name="clear_activity_samples">Clear Activity Samples</string>
-    <string name="wifi_ap_initial">Strongest AP: not scanned yet\nBSSID: --</string>
-    <string name="wifi_rssi_initial">RSSI: not scanned yet\nScan size: --</string>
-    <string name="wifi_status_ready">Ready for Wi-Fi scan</string>
-    <string name="start_wifi_stream">Start Wi-Fi Stream</string>
+    <string name="start_wifi_stream">Start WiFi Stream</string>
     <string name="cell_label">Training cell for saved samples</string>
-    <string name="wifi_file_initial">CSV file will appear here after launch</string>
-    <string name="cell_scan_counter_initial">Selected cell usable saved scans: 0 fresh\nSelected cell usable RSS samples: 0\nSelected cell old cached rows ignored: 0 scans, 0 samples\nThis run saved: 0 fresh scans, 0 RSS samples\nThis run ignored cached scans: 0</string>
-    <string name="build_model">Build Wi-Fi Model</string>
+    <string name="build_model">Build WiFi Model</string>
     <string name="predict_location">Predict for 20s</string>
-    <string name="clear_wifi_csv">Clear Wi-Fi CSV</string>
-    <string name="prediction_initial">Build a Wi-Fi model after collecting fresh samples for at least two cells</string>
-    <string name="wifi_table_title">Closest Wi-Fi sources by RSSI</string>
-    <string name="wifi_table_initial">Rank RSSI   BSSID              SSID</string>
-    <string name="wifi_log_title">Collected scan log</string>
-    <string name="wifi_summary_title">Summary after stopping collection</string>
-    <string name="wifi_summary_initial">Stop collection to show filtered RSS summary</string>
-    <string name="wifi_log_initial">Each scan will log AP SSID/BSSID/RSSI readings</string>
-    <string name="mode_serial">Mode: Serial</string>
-<!--    <string name="mode_serial">Mode: Serial</string>-->
-    <string name="mode_parallel">Mode: Parallel</string>
+    <string name="prediction_initial">To build model: collect scans with START WIFI STREAM. To test Bayes and KNN: press PREDICT FOR 20s</string>
+    <string name="wifi_sample_count_initial">Total samples trained on: 0</string>
 </resources>
