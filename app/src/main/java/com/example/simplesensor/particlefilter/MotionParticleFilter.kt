@@ -8,6 +8,7 @@ class MotionParticleFilter(
     private val particleCount: Int = 2000
 ) {
     val particles = mutableListOf<Particle>()
+
     var estimatedCell: String = "Not known"
         private set
     var confidence: Float = 0f
@@ -20,10 +21,11 @@ class MotionParticleFilter(
     private var lastEstimatedCell: String = "Not known"
     private var numStable: Int = 0
     private var prevGlobalHeading: Float? = null
-    private val jitter = DrawCell.cm(5f)
+    private val jitter = DrawCell.cm(20f)
 
     private var switchCandidate: String = "Not known"
     private var switchCandidateHold: Int = 0
+    private var consecutiveHighDeathSteps: Int = 0
 
     fun initialize(globalMapHeading: Float) {
         particles.clear()
@@ -32,11 +34,14 @@ class MotionParticleFilter(
         val seedHeading = HeadingEstimator.normalizeDegrees(globalMapHeading)
         while (particles.size < particleCount) {
             val point = sampleValidPoint()
+            val heading = HeadingEstimator.normalizeDegrees(
+                seedHeading + Noise.gaussian_noise(0f, HEADING_INIT_SPREAD_DEG)
+            )
             particles.add(
                 Particle(
                     x = point.x,
                     y = point.y,
-                    heading = seedHeading,
+                    heading = heading,
                     strideScale = randomInRange(STRIDE_SCALE_MIN, STRIDE_SCALE_MAX),
                     turnGain = randomInRange(TURN_GAIN_MIN, TURN_GAIN_MAX)
                 )
@@ -50,6 +55,7 @@ class MotionParticleFilter(
         numStable = 0
         switchCandidate = "Not known"
         switchCandidateHold = 0
+        consecutiveHighDeathSteps = 0
     }
 
     fun onStep(globalMapHeading: Float, baseStridePixels: Float) {
@@ -70,7 +76,11 @@ class MotionParticleFilter(
 
         var deadCount = 0
         for (p in particles) {
-            p.heading = HeadingEstimator.normalizeDegrees(p.heading + headingDelta * p.turnGain)
+            p.heading = if (converged) {
+                normalizedGlobal
+            } else {
+                HeadingEstimator.normalizeDegrees(p.heading + headingDelta * p.turnGain)
+            }
             val rad = HeadingEstimator.degreesToRadians(p.heading)
             val stride = baseStridePixels * p.strideScale * turnDampen
             val newX = p.x + stride * sin(rad)
@@ -89,6 +99,14 @@ class MotionParticleFilter(
         }
 
         survivorsLastStep = particles.size - deadCount
+
+//        val deadRatio = deadCount.toFloat() / particles.size.toFloat()
+//        if (deadRatio > 0.75f) consecutiveHighDeathSteps++ else consecutiveHighDeathSteps = 0
+//        if (consecutiveHighDeathSteps >= 3) {
+//            globalReset(0.20f)
+//            consecutiveHighDeathSteps = 0
+//        }
+
         resample()
         updateEstimatedCell()
         checkConvergence()
@@ -223,11 +241,12 @@ class MotionParticleFilter(
     }
 
     private companion object {
-        const val STRIDE_SCALE_MIN = 0.96f
-        const val STRIDE_SCALE_MAX = 1.04f
-        const val TURN_GAIN_MIN = 0.95f
-        const val TURN_GAIN_MAX = 1.05f
+        const val STRIDE_SCALE_MIN = 0.90f
+        const val STRIDE_SCALE_MAX = 1.10f
+        const val TURN_GAIN_MIN = 0.90f
+        const val TURN_GAIN_MAX = 1.10f
         const val CELL_SWITCH_HOLD_STEPS = 3
+        const val HEADING_INIT_SPREAD_DEG = 10f
 
         fun signedDelta(previous: Float, current: Float): Float {
             var delta = (current - previous + 540f) % 360f - 180f

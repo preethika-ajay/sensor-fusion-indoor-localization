@@ -1,10 +1,7 @@
 package com.example.simplesensor.particlefilter
 
-import android.animation.AnimatorSet
-import android.animation.ObjectAnimator
 import android.annotation.SuppressLint
 import android.graphics.Color
-import android.graphics.Typeface
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
@@ -23,9 +20,11 @@ import android.widget.Spinner
 import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.core.graphics.toColorInt
+import com.example.simplesensor.activity.classifier.KnnClassifier
 import com.example.simplesensor.activity.features.SensorFeatureExtractor
 import kotlin.math.sqrt
 
+@SuppressLint("SetTextI18n")
 class PFArrows : ComponentActivity(), SensorEventListener {
 
     private lateinit var particleMapView: FloorMap
@@ -33,10 +32,8 @@ class PFArrows : ComponentActivity(), SensorEventListener {
     private lateinit var confidenceLabel: TextView
     private lateinit var convergedLabel: TextView
     private lateinit var particleCountLabel: TextView
-    private lateinit var modeLabel: TextView
     private lateinit var manualControls: LinearLayout
     private lateinit var motionControls: LinearLayout
-    private lateinit var motionTitleLabel: TextView
     private lateinit var startCellRow: LinearLayout
     private lateinit var wallsRow: LinearLayout
     private lateinit var manualModeButton: Button
@@ -47,6 +44,7 @@ class PFArrows : ComponentActivity(), SensorEventListener {
     private lateinit var startMotionButton: Button
     private lateinit var resetSingleButton: Button
     private lateinit var activityPredictionLabel: TextView
+    private lateinit var compassStatusLabel: TextView
     private lateinit var modelStatusLabel: TextView
     private lateinit var walkingStateLabel: TextView
     private lateinit var accelDebugLabel: TextView
@@ -65,6 +63,9 @@ class PFArrows : ComponentActivity(), SensorEventListener {
     private var gyroscope: Sensor? = null
     private var magnetometer: Sensor? = null
     private var rotationVector: Sensor? = null
+    private var geomagneticRotationVector: Sensor? = null
+
+    private val activityKnn = KnnClassifier(k = 3)
 
     private val particleManager = particleMovements(particleCount = 2000)
     private val headingEstimator = HeadingEstimator()
@@ -101,12 +102,16 @@ class PFArrows : ComponentActivity(), SensorEventListener {
         gyroscope = sensorManager.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
         magnetometer = sensorManager.getDefaultSensor(Sensor.TYPE_MAGNETIC_FIELD)
         rotationVector = sensorManager.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
+        geomagneticRotationVector = sensorManager.getDefaultSensor(Sensor.TYPE_GEOMAGNETIC_ROTATION_VECTOR)
+
+        activityKnn.loadModel(this)
 
         particleManager.initializeParticles()
         singleParticleTracker.placeAtCell(DrawCell.cells.first().name)
         setContentView(
             ScrollView(this).apply {
                 isFillViewport = true
+                setBackgroundColor(SCREEN_BACKGROUND.toColorInt())
                 addView(makeScreen())
             }
         )
@@ -122,70 +127,50 @@ class PFArrows : ComponentActivity(), SensorEventListener {
 
     private fun makeScreen(): LinearLayout = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
-        setBackgroundColor("#E6C876".toColorInt())
+        setPadding(dp(16), dp(16), dp(16), dp(24))
 
         addView(makeHeader())
-        addView(hairline())
         addView(makeModeSelector())
-        addView(hairline())
         addView(makeMap())
-        addView(hairline())
         addView(makeStats())
-        addView(hairline())
         addView(makeManualControls())
         addView(makeMotionControls())
     }
 
-    @SuppressLint("SetTextI18n")
     private fun makeHeader(): LinearLayout = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
-        setPadding(dp(20), dp(18), dp(20), dp(14))
+        setPadding(dp(8), dp(30), dp(8), dp(16))
 
         addView(TextView(context).apply {
             text = "Particle Filter"
-            textSize = 22f
-            typeface = Typeface.create("monospace", Typeface.BOLD)
+            textSize = 25f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
             setTextColor(Color.BLACK)
-        })
-        addView(TextView(context).apply {
-            text = "Indoor Localisation at Building 36"
-            textSize = 13f
-            typeface = Typeface.create("monospace", Typeface.NORMAL)
-            setTextColor("#5C3D00".toColorInt())
-            setPadding(0, dp(2), 0, 0)
         })
     }
 
     private fun makeModeSelector(): LinearLayout = LinearLayout(this).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER
-        setPadding(dp(16), dp(10), dp(16), dp(10))
+        setPadding(0, dp(12), 0, dp(8))
 
         manualModeButton = actionButton("Manual").apply {
             setOnClickListener { switchMode(ScreenMode.MANUAL) }
         }
-        singleModeButton = actionButton("Single Particle").apply {
+        singleModeButton = actionButton("Single").apply {
             setOnClickListener { switchMode(ScreenMode.SINGLE_PARTICLE) }
         }
-        localizationModeButton = actionButton("Localization").apply {
+        localizationModeButton = actionButton("Localize").apply {
             setOnClickListener { switchMode(ScreenMode.LOCALIZATION) }
-        }
-        modeLabel = TextView(context).apply {
-            textSize = 13f
-            typeface = Typeface.create("monospace", Typeface.BOLD)
-            setTextColor("#5C3D00".toColorInt())
-            setPadding(dp(12), 0, 0, 0)
         }
 
         addView(manualModeButton)
         addView(singleModeButton)
         addView(localizationModeButton)
-        addView(modeLabel)
     }
 
     private fun makeMap(): LinearLayout = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
-        setBackgroundColor("#F7F7F7".toColorInt())
 
         particleMapView = FloorMap(context).apply {
             particles = particleManager.particles
@@ -198,19 +183,28 @@ class PFArrows : ComponentActivity(), SensorEventListener {
 
         activityPredictionLabel = TextView(context).apply {
             text = "Activity: --"
-            textSize = 18f
-            typeface = Typeface.create("monospace", Typeface.BOLD)
+            textSize = 16f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
             gravity = Gravity.CENTER
             setTextColor(Color.DKGRAY)
-            setPadding(0, dp(8), 0, dp(8))
+            setPadding(0, dp(8), 0, dp(2))
         }
         addView(activityPredictionLabel)
+
+        compassStatusLabel = TextView(context).apply {
+            text = "Compass: --"
+            textSize = 13f
+            gravity = Gravity.CENTER
+            setTextColor(Color.DKGRAY)
+            setPadding(0, 0, 0, dp(8))
+        }
+        addView(compassStatusLabel)
     }
 
     private fun makeStats(): LinearLayout = LinearLayout(this).apply {
         orientation = LinearLayout.HORIZONTAL
         weightSum = 4f
-        setPadding(0, dp(12), 0, dp(12))
+        setPadding(0, dp(8), 0, dp(12))
 
         addView(statBox("Cell", "--").also { cellLabel = it.getChildAt(0) as TextView })
         addView(statBox("Confidence", "--").also { confidenceLabel = it.getChildAt(0) as TextView })
@@ -227,61 +221,42 @@ class PFArrows : ComponentActivity(), SensorEventListener {
             addView(TextView(context).apply {
                 text = startValue
                 textSize = 18f
-                typeface = Typeface.create("monospace", Typeface.BOLD)
+                setTypeface(typeface, android.graphics.Typeface.BOLD)
                 setTextColor(Color.BLACK)
                 gravity = Gravity.CENTER
             })
             addView(TextView(context).apply {
                 text = title
-                textSize = 11f
-                typeface = Typeface.create("monospace", Typeface.NORMAL)
-                setTextColor("#5C3D00".toColorInt())
+                textSize = 12f
+                setTextColor(Color.DKGRAY)
                 gravity = Gravity.CENTER
                 setPadding(0, dp(2), 0, 0)
             })
         }
 
     private fun makeManualControls(): LinearLayout = LinearLayout(this).apply {
-        orientation = LinearLayout.HORIZONTAL
+        orientation = LinearLayout.VERTICAL
         gravity = Gravity.CENTER
-        setBackgroundColor("#D4A843".toColorInt())
-        setPadding(dp(16), dp(16), dp(16), dp(16))
+        setPadding(0, dp(8), 0, dp(8))
         manualControls = this
 
-        addView(LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-
-            addView(buttonRow {
-                addView(arrowButton("^") { particleManager.moveNorth() })
-            })
-            addView(buttonRow {
-                addView(arrowButton("<") { particleManager.moveWest() })
-                addView(resetButton())
-                addView(arrowButton(">") { particleManager.moveEast() })
-            })
-            addView(buttonRow {
-                addView(arrowButton("v") { particleManager.moveSouth() })
-            })
+        addView(buttonRow {
+            addView(arrowButton("^") { particleManager.moveNorth() })
+        })
+        addView(buttonRow {
+            addView(arrowButton("<") { particleManager.moveWest() })
+            addView(resetButton())
+            addView(arrowButton(">") { particleManager.moveEast() })
+        })
+        addView(buttonRow {
+            addView(arrowButton("v") { particleManager.moveSouth() })
         })
     }
 
-    @SuppressLint("SetTextI18n")
     private fun makeMotionControls(): LinearLayout = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
-        setBackgroundColor("#D4A843".toColorInt())
-        setPadding(dp(16), dp(12), dp(16), dp(16))
+        setPadding(0, dp(8), 0, dp(8))
         motionControls = this
-
-        motionTitleLabel = TextView(context).apply {
-            text = "Single Particle Motion Test"
-            textSize = 16f
-            typeface = Typeface.create("monospace", Typeface.BOLD)
-            setTextColor(Color.BLACK)
-            gravity = Gravity.CENTER
-            setPadding(0, 0, 0, dp(8))
-        }
-        addView(motionTitleLabel)
 
         startCellRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -290,8 +265,7 @@ class PFArrows : ComponentActivity(), SensorEventListener {
             addView(TextView(context).apply {
                 text = "Start cell"
                 textSize = 13f
-                typeface = Typeface.create("monospace", Typeface.BOLD)
-                setTextColor("#5C3D00".toColorInt())
+                setTextColor(Color.DKGRAY)
                 setPadding(0, 0, dp(8), 0)
             })
             startCellSpinner = Spinner(context).apply {
@@ -322,7 +296,7 @@ class PFArrows : ComponentActivity(), SensorEventListener {
         addView(startCellRow)
 
         addView(buttonRow {
-            setHeadingButton = actionButton("Set Heading Reference")
+            setHeadingButton = actionButton("Set Heading")
             startMotionButton = actionButton("Start Motion Test")
             resetSingleButton = actionButton("Reset Particle")
             addView(setHeadingButton)
@@ -337,14 +311,12 @@ class PFArrows : ComponentActivity(), SensorEventListener {
             addView(TextView(context).apply {
                 text = "Height (cm):"
                 textSize = 13f
-                typeface = Typeface.create("monospace", Typeface.BOLD)
-                setTextColor("#5C3D00".toColorInt())
+                setTextColor(Color.DKGRAY)
                 setPadding(0, 0, dp(8), 0)
             })
             heightInput = EditText(context).apply {
                 inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
                 textSize = 14f
-                typeface = Typeface.create("monospace", Typeface.NORMAL)
                 setTextColor(Color.BLACK)
                 hint = "175"
                 layoutParams = LinearLayout.LayoutParams(dp(80), LinearLayout.LayoutParams.WRAP_CONTENT)
@@ -361,12 +333,11 @@ class PFArrows : ComponentActivity(), SensorEventListener {
             gravity = Gravity.CENTER_VERTICAL
             strideLabel = TextView(context).apply {
                 textSize = 13f
-                typeface = Typeface.create("monospace", Typeface.BOLD)
-                setTextColor("#5C3D00".toColorInt())
+                setTextColor(Color.DKGRAY)
                 setPadding(0, 0, dp(8), 0)
             }
-            addView(actionButton("- 5cm").apply { setOnClickListener { adjustStride(-5f) } })
-            addView(actionButton("+ 5cm").apply { setOnClickListener { adjustStride(5f) } })
+            addView(actionButton("- 1cm").apply { setOnClickListener { adjustStride(-1f) } })
+            addView(actionButton("+ 1cm").apply { setOnClickListener { adjustStride(1f) } })
             addView(strideLabel)
         })
 
@@ -410,50 +381,35 @@ class PFArrows : ComponentActivity(), SensorEventListener {
 
     private fun infoLabel(): TextView = TextView(this).apply {
         textSize = 12f
-        typeface = Typeface.create("monospace", Typeface.NORMAL)
         setTextColor("#2B2B2B".toColorInt())
         setPadding(0, dp(2), 0, 0)
     }
 
-    private fun arrowButton(arrow: String, action: () -> Unit): TextView =
-        TextView(this).apply {
+    private fun arrowButton(arrow: String, action: () -> Unit): Button =
+        Button(this).apply {
             text = arrow
-            textSize = 22f
-            typeface = Typeface.create("monospace", Typeface.BOLD)
-            setTextColor("#5C3D00".toColorInt())
-            gravity = Gravity.CENTER
-            background = roundedRect("#FFF8E7")
-            val size = dp(58)
+            textSize = 18f
+            isAllCaps = false
+            val size = dp(64)
             layoutParams = LinearLayout.LayoutParams(size, size).apply {
                 setMargins(dp(6), dp(6), dp(6), dp(6))
             }
-            elevation = dp(2).toFloat()
-            isClickable = true
-            isFocusable = true
             setOnClickListener {
-                animatePress(this)
                 action()
                 redraw()
             }
         }
 
-    private fun resetButton(): TextView =
-        TextView(this).apply {
+    private fun resetButton(): Button =
+        Button(this).apply {
             text = "Reset"
             textSize = 13f
-            typeface = Typeface.create("monospace", Typeface.BOLD)
-            setTextColor("#B8860B".toColorInt())
-            gravity = Gravity.CENTER
-            background = roundedRect("#E6C876")
-            val size = dp(58)
+            isAllCaps = false
+            val size = dp(64)
             layoutParams = LinearLayout.LayoutParams(size, size).apply {
                 setMargins(dp(6), dp(6), dp(6), dp(6))
             }
-            elevation = dp(2).toFloat()
-            isClickable = true
-            isFocusable = true
             setOnClickListener {
-                animatePress(this)
                 particleManager.initializeParticles()
                 redraw()
             }
@@ -464,7 +420,6 @@ class PFArrows : ComponentActivity(), SensorEventListener {
             text = textValue
             textSize = 12f
             isAllCaps = false
-            typeface = Typeface.create("monospace", Typeface.BOLD)
             setTextColor(Color.BLACK)
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -479,7 +434,7 @@ class PFArrows : ComponentActivity(), SensorEventListener {
             stopMotionTest()
         }
         if (::startMotionButton.isInitialized) {
-            startMotionButton.text = "Start Motion Test"
+            startMotionButton.text = "Start Localisation"
         }
         currentMode = mode
         val showMotion = mode == ScreenMode.SINGLE_PARTICLE || mode == ScreenMode.LOCALIZATION
@@ -489,14 +444,7 @@ class PFArrows : ComponentActivity(), SensorEventListener {
         manualModeButton.isEnabled = mode != ScreenMode.MANUAL
         singleModeButton.isEnabled = mode != ScreenMode.SINGLE_PARTICLE
         localizationModeButton.isEnabled = mode != ScreenMode.LOCALIZATION
-        modeLabel.text = when (mode) {
-            ScreenMode.MANUAL -> "Mode: Manual"
-            ScreenMode.SINGLE_PARTICLE -> "Mode: Single"
-            ScreenMode.LOCALIZATION -> "Mode: Localize"
-        }
-        if (::motionTitleLabel.isInitialized) {
-            motionTitleLabel.text = if (isLoc) "Localization (2000 particles)" else "Single Particle Motion Test"
-        }
+
         if (::startCellRow.isInitialized) {
             startCellRow.visibility = if (isLoc) View.GONE else View.VISIBLE
         }
@@ -538,10 +486,15 @@ class PFArrows : ComponentActivity(), SensorEventListener {
         }
         startMotionButton.text = "Stop Motion Test"
         val axisBearing = headingReferenceDegrees ?: DrawCell.BUILDING_AXIS_BEARING
-        modelStatusLabel.text = if (headingEstimator.headingDegrees != null) {
-            "Model: running — compass on, C1->C6 axis = ${formatDegrees(axisBearing)}"
+        val knnStatus = if (activityKnn.isTrained) {
+            "KNN (walk=${activityKnn.getTrainedWalkingCount()} idle=${activityKnn.getTrainedIdleCount()})"
         } else {
-            "Model: running — no compass, walking ${formatDegrees(DrawCell.REFERENCE_FORWARD_MAP_HEADING)} on map"
+            "heuristic (no KNN model)"
+        }
+        modelStatusLabel.text = if (headingEstimator.headingDegrees != null) {
+            "Activity: $knnStatus | compass on, axis=${formatDegrees(axisBearing)}"
+        } else {
+            "Activity: $knnStatus | no compass"
         }
         moveStatus = "Running — walk to move"
         registerMotionSensors()
@@ -571,7 +524,7 @@ class PFArrows : ComponentActivity(), SensorEventListener {
     //TODO: when testing, found that as i reduced my actual height convergence was better, maybe subtract a bias from height?
     private fun applyHeightStride() {
         val heightCm = heightInput.text.toString().toFloatOrNull() ?: return
-        val strideCm = (heightCm * 0.4f).coerceIn(20f, 150f)
+        val strideCm = (heightCm * 0.35f).coerceIn(20f, 150f)
         stepDistanceEstimator.strideCm = strideCm
         updateMotionLabels()
     }
@@ -608,6 +561,9 @@ class PFArrows : ComponentActivity(), SensorEventListener {
         magnetometer?.let {
             sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME)
         }
+        geomagneticRotationVector?.let {
+            sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME)
+        }
         rotationVector?.let {
             sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME)
         }
@@ -625,6 +581,9 @@ class PFArrows : ComponentActivity(), SensorEventListener {
             sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME)
         }
         magnetometer?.let {
+            sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME)
+        }
+        geomagneticRotationVector?.let {
             sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME)
         }
         rotationVector?.let {
@@ -678,6 +637,7 @@ class PFArrows : ComponentActivity(), SensorEventListener {
             )
             latestActivityState = when {
                 SensorFeatureExtractor.isRotationWithoutTranslationLikely(features) -> "idle"
+                activityKnn.isTrained -> activityKnn.classify(features)
                 SensorFeatureExtractor.isIdle(features) -> "idle"
                 else -> "walking"
             }
@@ -829,6 +789,8 @@ class PFArrows : ComponentActivity(), SensorEventListener {
         if (currentMode != ScreenMode.SINGLE_PARTICLE && currentMode != ScreenMode.LOCALIZATION) {
             activityPredictionLabel.text = "Activity: --"
             activityPredictionLabel.setTextColor(Color.DKGRAY)
+            compassStatusLabel.text = "Compass: --"
+            compassStatusLabel.setTextColor(Color.DKGRAY)
             return
         }
         if (latestActivityState == "walking") {
@@ -837,6 +799,15 @@ class PFArrows : ComponentActivity(), SensorEventListener {
         } else {
             activityPredictionLabel.text = "Activity: IDLE"
             activityPredictionLabel.setTextColor("#5C3D00".toColorInt())
+        }
+
+        val heading = headingEstimator.headingDegrees
+        if (heading == null) {
+            compassStatusLabel.text = "Compass: unavailable"
+        } else {
+            val isGeomagnetic = headingEstimator.headingSource == "Geomagnetic rotation vector"
+            val sourceTag = if (isGeomagnetic) "geomagnetic rotation vector" else "rotation vector"
+            compassStatusLabel.text = "${"%.1f".format(heading)}°  $sourceTag"
         }
     }
 
@@ -871,24 +842,9 @@ class PFArrows : ComponentActivity(), SensorEventListener {
         moveStatusLabel.text = "Move: $moveStatus"
         if (::strideLabel.isInitialized) {
             val heightCm = if (::heightInput.isInitialized) heightInput.text.toString().toFloatOrNull() else null
-            val heightSuffix = if (heightCm != null) " (${heightCm.toInt()}cm x 0.4)" else ""
+            val heightSuffix = if (heightCm != null) " (${heightCm.toInt()}cm x 0.35)" else ""
             strideLabel.text = "Stride: ${"%.0f".format(stepDistanceEstimator.strideCm)} cm$heightSuffix"
         }
-    }
-
-    private fun roundedRect(hex: String): android.graphics.drawable.GradientDrawable =
-        android.graphics.drawable.GradientDrawable().apply {
-            shape = android.graphics.drawable.GradientDrawable.RECTANGLE
-            setColor(hex.toColorInt())
-            cornerRadius = dp(12).toFloat()
-        }
-
-    private fun hairline(): View = View(this).apply {
-        layoutParams = LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            dp(1)
-        )
-        setBackgroundColor("#EFEFEF".toColorInt())
     }
 
     private fun buttonRow(block: LinearLayout.() -> Unit): LinearLayout =
@@ -901,28 +857,6 @@ class PFArrows : ComponentActivity(), SensorEventListener {
             )
             block()
         }
-
-    private fun animatePress(view: View) {
-        AnimatorSet().apply {
-            playSequentially(
-                AnimatorSet().apply {
-                    playTogether(
-                        ObjectAnimator.ofFloat(view, "scaleX", 1f, 0.90f),
-                        ObjectAnimator.ofFloat(view, "scaleY", 1f, 0.90f)
-                    )
-                    duration = 70
-                },
-                AnimatorSet().apply {
-                    playTogether(
-                        ObjectAnimator.ofFloat(view, "scaleX", 0.90f, 1f),
-                        ObjectAnimator.ofFloat(view, "scaleY", 0.90f, 1f)
-                    )
-                    duration = 120
-                }
-            )
-            start()
-        }
-    }
 
     private fun formatDegrees(value: Float): String = "${"%.1f".format(value)} deg"
 
@@ -940,5 +874,6 @@ class PFArrows : ComponentActivity(), SensorEventListener {
 
     private companion object {
         const val FEATURE_WINDOW_SIZE = 25
+        const val SCREEN_BACKGROUND = "#B39DDB"
     }
 }

@@ -2,7 +2,6 @@ package com.example.simplesensor
 
 import android.Manifest
 import android.annotation.SuppressLint
-import android.app.AlertDialog
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.hardware.Sensor
@@ -18,7 +17,6 @@ import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.LinearLayout
-import android.widget.ScrollView
 import android.widget.Spinner
 import android.widget.TextView
 import androidx.activity.ComponentActivity
@@ -26,10 +24,7 @@ import com.example.simplesensor.activity.classifier.KnnClassifier
 import com.example.simplesensor.activity.features.SensorFeatureExtractor
 import com.example.simplesensor.activity.ui.SignalPlotView
 import com.example.simplesensor.particlefilter.PFArrows
-import com.example.simplesensor.wifi.data.WifiDatasetCounter
 import com.example.simplesensor.wifi.data.WifiSampleLogger
-import com.example.simplesensor.wifi.display.WifiDisplayFormatter
-import com.example.simplesensor.wifi.display.WifiSessionSummary
 import com.example.simplesensor.wifi.filter.WifiAccessPointFilter
 import com.example.simplesensor.wifi.localization.WifiLocalizationModel
 import com.example.simplesensor.wifi.localization.WifiLocalizationModelBuilder
@@ -65,20 +60,10 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     private lateinit var clearActivityButton: Button
     private lateinit var signalPlot: SignalPlotView
 
-    private lateinit var wifiApText: TextView
-    private lateinit var wifiRssiText: TextView
-    private lateinit var wifiStatusText: TextView
     private lateinit var cellSelector: Spinner
-    private lateinit var wifiFileText: TextView
-    private lateinit var cellScanCounterText: TextView
     private lateinit var buildModelButton: Button
     private lateinit var predictButton: Button
-    private lateinit var clearWifiCsvButton: Button
     private lateinit var predictionResultText: TextView
-    private lateinit var wifiTableText: TextView
-    private lateinit var wifiSummaryText: TextView
-    private lateinit var wifiLogContainer: ScrollView
-    private lateinit var wifiLogText: TextView
     private lateinit var wifiScanButton: Button
 
     private val activityKnn = KnnClassifier(k = 3)
@@ -101,10 +86,6 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     private lateinit var wifiRssScanner: WifiRssScanner
     private lateinit var wifiSampleLogger: WifiSampleLogger
     private val wifiAccessPointFilter = WifiAccessPointFilter()
-    private val wifiDisplayFormatter = WifiDisplayFormatter()
-    private val wifiSessionSummary = WifiSessionSummary()
-    private val wifiLocalizationModelBuilder = WifiLocalizationModelBuilder()
-    private val wifiLogLines = ArrayDeque<String>()
     private val predictionScans = mutableListOf<WifiScanSample>()
     private val wifiStreamHandler = Handler(Looper.getMainLooper())
     private var wifiLocalizationModel: WifiLocalizationModel? = null
@@ -112,13 +93,9 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     private var isPredictionRunning = false
     private var predictionWindowStartElapsedUs = 0L
     private var pendingPermissionAction: PendingPermissionAction? = null
-    private var collectionSessionCell = "C1"
-    private var collectionSessionTotalScans = 0
-    private var collectionSessionFreshScans = 0
-    private var collectionSessionIgnoredCachedScans = 0
-    private var collectionSessionRssSamples = 0
-    private var useParallelBayes = false
-    private lateinit var bayesModeToggle: Button
+
+    private lateinit var wifiSampleCountText: TextView
+    private var sessionScanCount = 0
 
     private lateinit var particleFilterButton: Button
     private val csvFile: File get() = File(wifiSampleLogger.filePath)
@@ -263,14 +240,12 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         wifiTabButton = findViewById(R.id.wifi_tab)
         activitySection = findViewById(R.id.activity_section)
         wifiSection = findViewById(R.id.wifi_section)
-        bayesModeToggle = findViewById(R.id.bayes_mode_toggle)
-
 
         sensorValueText = findViewById(R.id.sensor_value)
         resultText = findViewById(R.id.result_text)
         accelValuesText = findViewById(R.id.accel_values)
         gyroValuesText = findViewById(R.id.gyro_values)
-        
+
         sampleCountText = findViewById(R.id.sample_count_text)
         collectWalkingButton = findViewById(R.id.collect_walking)
         collectIdleButton = findViewById(R.id.collect_idle)
@@ -281,21 +256,12 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         clearActivityButton = findViewById(R.id.clear_activity_samples)
         signalPlot = findViewById(R.id.signal_plot)
 
-        wifiApText = findViewById(R.id.wifi_ap)
-        wifiRssiText = findViewById(R.id.wifi_rssi)
-        wifiStatusText = findViewById(R.id.wifi_status)
         cellSelector = findViewById(R.id.cell_selector)
-        wifiFileText = findViewById(R.id.wifi_file)
-        cellScanCounterText = findViewById(R.id.cell_scan_counter)
         buildModelButton = findViewById(R.id.build_model)
         predictButton = findViewById(R.id.predict_location)
-        clearWifiCsvButton = findViewById(R.id.clear_wifi_csv)
         predictionResultText = findViewById(R.id.prediction_result)
-        wifiTableText = findViewById(R.id.wifi_table)
-        wifiSummaryText = findViewById(R.id.wifi_summary)
-        wifiLogContainer = findViewById(R.id.wifi_log_container)
-        wifiLogText = findViewById(R.id.wifi_log)
         wifiScanButton = findViewById(R.id.wifi_scan)
+        wifiSampleCountText = findViewById(R.id.wifi_sample_count)
 
         particleFilterButton = findViewById(R.id.particle_filter_button)
     }
@@ -339,7 +305,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
             resetActivityPredictionButton()
             sensorValueText.text =
                 "KNN trained!\nWalking: ${activityKnn.getTrainedWalkingCount()}  " +
-                    "Idle: ${activityKnn.getTrainedIdleCount()}"
+                        "Idle: ${activityKnn.getTrainedIdleCount()}"
         }
 
         testButton.setOnClickListener {
@@ -390,32 +356,27 @@ class MainActivity : ComponentActivity(), SensorEventListener {
             activityState = ActivityState.TRAINED
             sensorValueText.text =
                 "Loaded saved model!\nWalking: ${activityKnn.getTrainedWalkingCount()}  " +
-                    "Idle: ${activityKnn.getTrainedIdleCount()}"
+                        "Idle: ${activityKnn.getTrainedIdleCount()}"
         }
     }
 
     private fun setupWifiLocalization() {
-
         wifiRssScanner = WifiRssScanner(
             context = this,
             onResults = ::showWifiReadings,
             onStatus = ::showWifiStatus
         )
 
-        bayesModeToggle.setOnClickListener {
-            useParallelBayes = !useParallelBayes
-            bayesModeToggle.text = if (useParallelBayes) "Mode: Parallel" else "Mode: Serial"
-        }
         wifiSampleLogger = WifiSampleLogger(this)
         wifiSampleLogger.seedFromAssetIfMissing(this)
-        wifiFileText.text = "CSV: ${wifiSampleLogger.filePath}"
         setupCellSelector()
-        updateSelectedCellScanCounter()
 
         wifiScanButton.setOnClickListener { toggleWifiStream() }
         buildModelButton.setOnClickListener { buildWifiModel() }
         predictButton.setOnClickListener { startPredictionWindow() }
-        clearWifiCsvButton.setOnClickListener { confirmClearWifiCsv() }
+
+        buildWifiModel(trained_wifi = true)
+        updateWifiSampleCount()
     }
 
     private fun showSection(section: AppSection) {
@@ -498,24 +459,19 @@ class MainActivity : ComponentActivity(), SensorEventListener {
             return
         }
         if (isPredictionRunning) {
-            wifiStatusText.text = "Stop prediction before collecting training data"
+            predictionResultText.text = "Stop prediction before collecting training data"
             return
         }
 
         if (!hasFineLocationPermission()) {
             pendingPermissionAction = PendingPermissionAction.START_COLLECTION
             requestPermissions(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION), LOCATION_PERMISSION_REQUEST_CODE)
-            wifiStatusText.text = "Location permission is needed for Wi-Fi RSS scans"
             return
         }
 
         isWifiStreaming = true
-        resetCollectionSessionCounters()
-        wifiSessionSummary.clear()
-        wifiSummaryText.text = "Stop collection to show filtered RSS summary"
         wifiRssScanner.start()
-        wifiScanButton.text = "Stop Wi-Fi Stream"
-        wifiStatusText.text = "Wi-Fi stream running; Android may throttle fresh scans"
+        wifiScanButton.text = "Stop Training (${getSelectedCellLabel()})"
         wifiRssScanner.requestScan()
         wifiStreamHandler.postDelayed(wifiStreamRunnable, WIFI_STREAM_INTERVAL_MS)
     }
@@ -528,54 +484,27 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         isWifiStreaming = false
         wifiStreamHandler.removeCallbacks(wifiStreamRunnable)
         wifiRssScanner.stop()
-        wifiScanButton.text = "Start Wi-Fi Stream"
-        wifiStatusText.text = "Wi-Fi stream stopped"
-        wifiSummaryText.text = wifiSessionSummary.format()
+        wifiScanButton.text = getString(R.string.start_wifi_stream)
     }
 
     private fun showWifiReadings(readings: List<RssReading>, resultsUpdated: Boolean) {
         if (readings.isEmpty()) {
-            wifiApText.text = "No access points found"
-            wifiRssiText.text = "RSSI: --"
-            wifiTableText.text = "No Wi-Fi sources found"
-            wifiStatusText.text = "No scan results. Check Wi-Fi and Location services."
             return
         }
 
         val sortedReadings = readings.sortedByDescending { it.rssiDbm }
-        val strongestReading = sortedReadings.first()
-        wifiApText.text = "Strongest AP: ${strongestReading.ssid}\nBSSID: ${strongestReading.bssid}"
-        val resultType = wifiDisplayFormatter.resultType(resultsUpdated)
-        wifiStatusText.text = "Last scan ($resultType): ${wifiDisplayFormatter.scanTime(strongestReading.timestampMs)}"
-        if (resultType != RESULT_TYPE_FRESH) {
-            recordIgnoredCachedScan()
-            wifiRssiText.text = "Cached scan ignored\nWaiting for fresh scan"
-            wifiStatusText.text = "Cached Wi-Fi result ignored; no data saved or used for prediction"
-            addWifiLogLine(emptyList(), "cached ignored", readings.size)
-            updateSelectedCellScanCounter()
+        if (!resultsUpdated) {
             return
         }
 
         val filteredReadings = wifiAccessPointFilter.filter(sortedReadings)
         if (filteredReadings.isEmpty()) {
-            wifiRssiText.text = "RSSI: --\nKept 0 of ${readings.size} APs"
-            wifiTableText.text = wifiAccessPointFilter.noResultsMessage()
-            addWifiLogLine(emptyList(), resultType, readings.size)
             return
         }
-
-        val strongestFilteredReading = filteredReadings.first()
-        wifiApText.text = "Strongest kept AP: ${strongestFilteredReading.ssid}\nBSSID: ${strongestFilteredReading.bssid}"
-        wifiRssiText.text =
-            "RSSI: ${strongestFilteredReading.rssiDbm} dBm\nKept ${filteredReadings.size} of ${readings.size} APs"
-        wifiTableText.text = wifiDisplayFormatter.formatWifiTable(filteredReadings)
 
         if (isPredictionRunning) {
             val predictionReadings = filteredReadings.filter(::isFromCurrentPredictionWindow)
             if (predictionReadings.isEmpty()) {
-                wifiRssiText.text = "Stale scan ignored\nWaiting for current prediction scan"
-                wifiStatusText.text = "Previous scan ignored; prediction uses only scans from this 30s window"
-                addWifiLogLine(emptyList(), "stale prediction ignored", readings.size)
                 return
             }
 
@@ -586,58 +515,67 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                     readings = predictionReadings
                 )
             )
-            addWifiLogLine(predictionReadings, resultType, readings.size)
             return
         }
 
-        wifiSessionSummary.addSamples(filteredReadings)
         val selectedCell = getSelectedCellLabel()
-        wifiSampleLogger.appendScan(selectedCell, filteredReadings, resultType)
-        recordSavedCollectionScan(selectedCell, resultType, filteredReadings.size)
-        updateSelectedCellScanCounter()
-        addWifiLogLine(filteredReadings, resultType, readings.size)
+        wifiSampleLogger.appendScan(selectedCell, filteredReadings, RESULT_TYPE_FRESH)
+        updateWifiSampleCount()
     }
 
-    private fun buildWifiModel() {
-        try {
+    private fun updateWifiSampleCount() {
+        val perCell = try {
+            val lines = csvFile.readLines().filter { it.isNotBlank() }
+            if (lines.size <= 1) {
+                emptyMap()
+            } else {
+                val header = lines.first().split(",")
+                val cellIndex = header.indexOf("cell")
+                val rankIndex = header.indexOf("rank")
+                if (cellIndex < 0 || rankIndex < 0) {
+                    emptyMap()
+                } else {
+                    val counts = mutableMapOf<String, Int>()
+                    lines.drop(1).forEach { row ->
+                        val cols = row.split(",")
+                        val cell = cols.getOrNull(cellIndex)?.trim() ?: return@forEach
+                        val rank = cols.getOrNull(rankIndex)?.trim()?.toIntOrNull() ?: return@forEach
+                        if (rank == 1) {
+                            counts[cell] = (counts[cell] ?: 0) + 1
+                        }
+                    }
+                    counts
+                }
+            }
+        } catch (e: Exception) {
+            emptyMap()
+        }
 
+        wifiSampleCountText.text = if (perCell.isEmpty()) {
+            "No saved scans yet"
+        } else {
+            buildString {
+                append("Scans per cell:")
+                perCell.entries
+                    .sortedBy { entry -> entry.key }
+                    .forEach { (cell, scans) -> append("\n  $cell: $scans") }
+            }
+        }
+    }
+
+    private fun buildWifiModel(trained_wifi: Boolean = false) {
+        try {
             val buildResult = WifiLocalizationModelBuilder().build(csvFile, this)
             wifiLocalizationModel = buildResult.model
-            predictionResultText.text = buildResult.summary
+            if (!trained_wifi) {
+                predictionResultText.text = "Model ready. Move to a spot and press Predict."
+            }
         } catch (exception: IllegalStateException) {
             wifiLocalizationModel = null
-            predictionResultText.text = "Model build failed:\n${exception.message}"
+            if (!trained_wifi) {
+                predictionResultText.text = "Model build failed:\n${exception.message}"
+            }
         }
-    }
-
-    private fun confirmClearWifiCsv() {
-        if (isWifiStreaming || isPredictionRunning) {
-            predictionResultText.text = "Stop collection or prediction before clearing CSV"
-            return
-        }
-
-        AlertDialog.Builder(this)
-            .setTitle("Clear Wi-Fi CSV?")
-            .setMessage("This deletes all saved Wi-Fi RSS samples from this app. The next collection will start clean.")
-            .setPositiveButton("Clear") { _, _ -> clearWifiCsv() }
-            .setNegativeButton("Cancel", null)
-            .show()
-    }
-
-    private fun clearWifiCsv() {
-        wifiSampleLogger.clear()
-        wifiLocalizationModel = null
-        predictionScans.clear()
-        wifiSessionSummary.clear()
-        wifiLogLines.clear()
-        resetCollectionSessionCounters()
-        wifiApText.text = getString(R.string.wifi_ap_initial)
-        wifiRssiText.text = getString(R.string.wifi_rssi_initial)
-        wifiStatusText.text = "Wi-Fi CSV cleared"
-        wifiTableText.text = getString(R.string.wifi_table_initial)
-        wifiSummaryText.text = getString(R.string.wifi_summary_initial)
-        wifiLogText.text = getString(R.string.wifi_log_initial)
-        predictionResultText.text = "Wi-Fi CSV cleared. Collect fresh samples to build a new model."
     }
 
     private fun startPredictionWindow() {
@@ -645,17 +583,16 @@ class MainActivity : ComponentActivity(), SensorEventListener {
             return
         }
         if (isWifiStreaming) {
-            predictionResultText.text = "Stop training collection before prediction"
+            predictionResultText.text = "Stop training before trying to predict"
             return
         }
         if (wifiLocalizationModel == null) {
-            predictionResultText.text = "Build the Wi-Fi model before prediction"
+            predictionResultText.text = "Build the model first"
             return
         }
         if (!hasFineLocationPermission()) {
             pendingPermissionAction = PendingPermissionAction.START_PREDICTION
             requestPermissions(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION), LOCATION_PERMISSION_REQUEST_CODE)
-            predictionResultText.text = "Location permission is needed for prediction"
             return
         }
 
@@ -663,8 +600,8 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         predictionWindowStartElapsedUs = SystemClock.elapsedRealtimeNanos() / 1_000L
         isPredictionRunning = true
         wifiRssScanner.start()
-        predictButton.text = "Predicting..."
-        predictionResultText.text = "Collecting prediction scans for 30 seconds"
+        predictButton.text = "Predicting.."
+        predictionResultText.text = "Collecting scans.."
         wifiRssScanner.requestScan()
         wifiStreamHandler.postDelayed(wifiStreamRunnable, WIFI_STREAM_INTERVAL_MS)
         wifiStreamHandler.postDelayed(predictionStopRunnable, PREDICTION_WINDOW_MS)
@@ -678,28 +615,31 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         stopPredictionWindow()
         val model = wifiLocalizationModel
         if (model == null) {
-            predictionResultText.text = "Prediction failed: model is not built"
+            predictionResultText.text = "Prediction failed- model is not built"
             return
         }
         if (predictionScans.isEmpty()) {
-            predictionResultText.text = "Prediction failed: no filtered APs were collected"
+            predictionResultText.text = "Prediction failed- no scans collected"
             return
         }
 
-        val prediction = model.predict(predictionScans, useParallel = useParallelBayes)
+        val prediction = model.predict(predictionScans, useParallel = false)
         predictionResultText.text = buildString {
-            appendLine("Bayes mode: ${prediction.bayesMode}")
             appendLine("Bayes: ${prediction.bayesCell}")
-            appendLine("Bayes probabilities:")
+            appendLine("Confidence:")
             prediction.bayesProbabilities
                 .entries
                 .sortedByDescending { entry -> entry.value }
+                .take(3)
                 .forEach { (cell, probability) ->
-                    appendLine("  P($cell)=${"%.2f".format(probability)}")
+                    appendLine("  $cell  ${"%.0f".format(probability * 100)}%")
                 }
+            appendLine()
             appendLine("KNN: ${prediction.knnCell}")
-            appendLine("Nearest neighbors:")
-            appendLine(prediction.knnNeighborSummary)
+            appendLine("Neighbors:")
+            prediction.knnNeighborSummary.lines().forEach { line ->
+                if (line.isNotBlank()) appendLine("  $line")
+            }
         }
     }
 
@@ -712,32 +652,14 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         wifiStreamHandler.removeCallbacks(predictionStopRunnable)
         wifiStreamHandler.removeCallbacks(wifiStreamRunnable)
         wifiRssScanner.stop()
-        predictButton.text = "Predict for 20s"
+        predictButton.text = getString(R.string.predict_location)
     }
 
     private fun isFromCurrentPredictionWindow(reading: RssReading): Boolean {
         return reading.scanTimestampUs >= predictionWindowStartElapsedUs
     }
 
-    private fun showWifiStatus(status: String) {
-        wifiStatusText.text = status
-    }
-
-    private fun addWifiLogLine(readings: List<RssReading>, resultType: String, rawScanSize: Int) {
-        wifiLogLines.addLast(wifiDisplayFormatter.formatLogLine(readings, resultType, rawScanSize))
-        updateWifiLogText()
-    }
-
-    private fun updateWifiLogText() {
-        while (wifiLogLines.size > MAX_WIFI_LOG_LINES) {
-            wifiLogLines.removeFirst()
-        }
-
-        wifiLogText.text = wifiLogLines.joinToString(separator = "\n\n")
-        wifiLogContainer.post {
-            wifiLogContainer.fullScroll(View.FOCUS_DOWN)
-        }
-    }
+    private fun showWifiStatus(status: String) = Unit
 
     private fun setupCellSelector() {
         val cells = (1..10).map { cellNumber -> "C$cellNumber" }
@@ -745,68 +667,13 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
         cellSelector.adapter = adapter
         cellSelector.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
-                updateSelectedCellScanCounter()
-            }
-
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) = Unit
             override fun onNothingSelected(parent: AdapterView<*>?) = Unit
         }
     }
 
     private fun getSelectedCellLabel(): String {
         return cellSelector.selectedItem?.toString() ?: "C1"
-    }
-
-    private fun updateSelectedCellScanCounter() {
-        val selectedCell = getSelectedCellLabel()
-        val count = WifiDatasetCounter.countByCell(File(wifiSampleLogger.filePath))[selectedCell]
-        val freshScans = count?.freshScans ?: 0
-        val cachedScans = count?.cachedScans ?: 0
-        val sessionLine = if (
-            selectedCell == collectionSessionCell &&
-            (collectionSessionTotalScans > 0 || collectionSessionIgnoredCachedScans > 0)
-        ) {
-            "\nThis run saved: $collectionSessionFreshScans fresh scans, " +
-                "$collectionSessionRssSamples RSS samples\n" +
-                "This run ignored cached scans: $collectionSessionIgnoredCachedScans"
-        } else {
-            "\nThis run saved: 0 fresh scans, 0 RSS samples\n" +
-                "This run ignored cached scans: 0"
-        }
-        cellScanCounterText.text =
-            "$selectedCell usable saved scans: $freshScans fresh\n" +
-                "$selectedCell usable RSS samples: ${count?.freshRssSamples ?: 0}\n" +
-                "$selectedCell old cached rows ignored: $cachedScans scans, ${count?.cachedRssSamples ?: 0} samples" +
-                sessionLine
-    }
-
-    private fun resetCollectionSessionCounters() {
-        collectionSessionCell = getSelectedCellLabel()
-        collectionSessionTotalScans = 0
-        collectionSessionFreshScans = 0
-        collectionSessionIgnoredCachedScans = 0
-        collectionSessionRssSamples = 0
-        updateSelectedCellScanCounter()
-    }
-
-    private fun recordSavedCollectionScan(cell: String, resultType: String, rssSampleCount: Int) {
-        if (cell != collectionSessionCell) {
-            collectionSessionCell = cell
-            collectionSessionTotalScans = 0
-            collectionSessionFreshScans = 0
-            collectionSessionIgnoredCachedScans = 0
-            collectionSessionRssSamples = 0
-        }
-
-        collectionSessionTotalScans += 1
-        if (resultType == RESULT_TYPE_FRESH) {
-            collectionSessionFreshScans += 1
-        }
-        collectionSessionRssSamples += rssSampleCount
-    }
-
-    private fun recordIgnoredCachedScan() {
-        collectionSessionIgnoredCachedScans += 1
     }
 
     private fun hasFineLocationPermission(): Boolean {
@@ -831,7 +698,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                 null -> Unit
             }
         } else {
-            wifiStatusText.text = "Location permission denied; Wi-Fi RSS scans cannot run"
+            predictionResultText.text = "Location permission denied; Wi-Fi scans cannot run"
         }
         pendingPermissionAction = null
     }
@@ -856,7 +723,6 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     private companion object {
         const val WIFI_STREAM_INTERVAL_MS = 5_000L
         const val PREDICTION_WINDOW_MS = 20_000L
-        const val MAX_WIFI_LOG_LINES = 12
         const val LOCATION_PERMISSION_REQUEST_CODE = 1001
         const val RESULT_TYPE_FRESH = "fresh"
     }
